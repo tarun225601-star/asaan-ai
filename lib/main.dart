@@ -63,7 +63,7 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
   final _picker = ImagePicker();
 
   static const int _totalPapers = 50;
-  static const int _questionsPerPaper = 5;
+  static const int _maxQuestionsInSet = 100;
 
   static const Map<String, List<String>> _courses = {
     'दिल्ली पुलिस (Delhi Police)': [
@@ -73,6 +73,13 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
       'कंप्यूटर फंडामेंटल',
       'संविधान, इतिहास व भूगोल',
     ],
+    'यूपी पुलिस (UP Police)': [
+      'सामान्य ज्ञान व सामान्य विज्ञान',
+      'संख्यात्मक व मानसिक योग्यता (गणित)',
+      'मानसिक अभिरुचि, बुद्धिलब्धि व तार्किक क्षमता',
+      'सामान्य हिन्दी',
+      'यूपी विशेष व करंट अफेयर्स',
+    ],
     'SSC GD / Constable': [
       'सामान्य ज्ञान व सामान्य विज्ञान',
       'प्रारंभिक गणित',
@@ -80,17 +87,10 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
       'हिंदी व्याकरण',
       'अंग्रेजी शब्दावली व बोध',
     ],
-    '10वीं / 12वीं बोर्ड परीक्षा': [
-      'गणित',
-      'विज्ञान',
-      'सामाजिक विज्ञान',
-      'हिंदी',
-      'अंग्रेजी',
-    ],
     'सामान्य प्रतियोगी परीक्षा': [
+      'सामान्य अध्ययन',
       'अंकगणित व संख्या पद्धति',
       'रीजनिंग',
-      'सामान्य अध्ययन',
       'सामान्य विज्ञान व करंट अफेयर्स',
       'भाषा व बोध',
     ],
@@ -107,20 +107,19 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
   bool _busy = false;
   String _status = '';
 
-  // 50 प्रैक्टिस पेपर व विषय टाइमर स्टेट
   int _paperNo = 1; // 1 से 50
-  int _qIndexInPaper = 0; // 0 से 4
-  int _subjIdx = 0;
+  int _qNo = 1; // 1 से 100
   int _timerSec = 3600;
   int _leftSec = 3600;
-  int _testAttempts = 0;
+  int _testScore = 0;
+  int _testTotal = 0;
 
-  // मोड: 'solve' (एक-एक सवाल व हल) | 'test' (उसी टाइप का टेस्ट)
-  String _mode = 'solve';
-  String _currentQuestionText = '';
-  String _currentAnswerKey = '';
-  bool _awaitingUnderstandConfirm = false;
-  bool _awaitingTestInput = false;
+  // 'learn' | 'test'
+  String _mode = 'learn';
+  String _currentQuestion = '';
+  String _currentSolution = '';
+  String _currentAnswer = '';
+  bool _awaitingTestAnswer = false;
   Timer? _timer;
 
   @override
@@ -141,8 +140,14 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
   List<String> get _subjects =>
       _courses[_course] ?? _courses['सामान्य प्रतियोगी परीक्षा']!;
 
-  String get _currentSubject =>
-      _subjects[_subjIdx.clamp(0, _subjects.length - 1)];
+  // 100 सवालों को कोर्स के सभी विषयों में बराबर बाँटना (जैसे 5 विषय -> हर विषय के 20 सवाल)
+  int get _activeSubjectIndex {
+    final count = _subjects.length;
+    final perSubject = (_maxQuestionsInSet / count).ceil().clamp(1, _maxQuestionsInSet);
+    return ((_qNo - 1) ~/ perSubject).clamp(0, count - 1);
+  }
+
+  String get _currentSubject => _subjects[_activeSubjectIndex];
 
   String get _clockText {
     final h = _leftSec ~/ 3600;
@@ -154,8 +159,11 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
   }
 
   String get _stageSummary {
-    final modeLabel = _mode == 'test' ? 'उसी टाइप का टेस्ट' : 'पेपर हल (सवाल ${_qIndexInPaper + 1}/$_questionsPerPaper)';
-    return 'पेपर $_paperNo/$_totalPapers • विषय ${_subjIdx + 1}/${_subjects.length}: $_currentSubject • $modeLabel • $_clockText';
+    if (_mode == 'test') {
+      final pct = _testTotal > 0 ? ((_testScore * 100) / _testTotal).toStringAsFixed(0) : '0';
+      return 'पेपर $_paperNo/$_totalPapers • टेस्ट नंबर: $_testScore/$_testTotal ($pct%) • $_clockText';
+    }
+    return 'पेपर $_paperNo/$_totalPapers • विषय ${_activeSubjectIndex + 1}/${_subjects.length}: $_currentSubject • सवाल $_qNo/$_maxQuestionsInSet • $_clockText';
   }
 
   Future<void> _loadAndStart() async {
@@ -167,16 +175,16 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
       _lang = p.getString('lang') ?? 'हिन्दी';
       _rate = p.getDouble('rate') ?? 0.45;
       _paperNo = (p.getInt('paper_no') ?? 1).clamp(1, _totalPapers);
-      _qIndexInPaper = (p.getInt('q_idx') ?? 0).clamp(0, _questionsPerPaper - 1);
-      _subjIdx = (p.getInt('subj_idx') ?? 0).clamp(0, _subjects.length - 1);
+      _qNo = (p.getInt('q_no') ?? 1).clamp(1, _maxQuestionsInSet);
       _timerSec = p.getInt('timer_sec') ?? 3600;
       _leftSec = p.getInt('left_sec') ?? _timerSec;
-      _testAttempts = p.getInt('test_attempts') ?? 0;
-      _mode = p.getString('mode') ?? 'solve';
-      _currentQuestionText = p.getString('cur_q') ?? '';
-      _currentAnswerKey = p.getString('cur_ans') ?? '';
-      _awaitingUnderstandConfirm = p.getBool('wait_confirm') ?? false;
-      _awaitingTestInput = p.getBool('wait_test') ?? false;
+      _testScore = p.getInt('test_score') ?? 0;
+      _testTotal = p.getInt('test_total') ?? 0;
+      _mode = p.getString('mode') ?? 'learn';
+      _currentQuestion = p.getString('cur_q') ?? '';
+      _currentSolution = p.getString('cur_sol') ?? '';
+      _currentAnswer = p.getString('cur_ans') ?? '';
+      _awaitingTestAnswer = p.getBool('wait_test') ?? false;
       _usedQuestions.clear();
       _usedQuestions.addAll(p.getStringList('used_q') ?? []);
     });
@@ -185,7 +193,7 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
     await _tts.setSpeechRate(_rate);
 
     if (_feed.isEmpty) {
-      await _startPaperQuestion(resetClock: true);
+      await _loadQuestion(resetClock: true);
     } else {
       _startClock();
     }
@@ -198,17 +206,17 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
     await p.setString('lang', _lang);
     await p.setDouble('rate', _rate);
     await p.setInt('paper_no', _paperNo);
-    await p.setInt('q_idx', _qIndexInPaper);
-    await p.setInt('subj_idx', _subjIdx);
+    await p.setInt('q_no', _qNo);
     await p.setInt('timer_sec', _timerSec);
     await p.setInt('left_sec', _leftSec);
-    await p.setInt('test_attempts', _testAttempts);
+    await p.setInt('test_score', _testScore);
+    await p.setInt('test_total', _testTotal);
     await p.setString('mode', _mode);
-    await p.setString('cur_q', _currentQuestionText);
-    await p.setString('cur_ans', _currentAnswerKey);
-    await p.setBool('wait_confirm', _awaitingUnderstandConfirm);
-    await p.setBool('wait_test', _awaitingTestInput);
-    await p.setStringList('used_q', _usedQuestions.take(80).toList());
+    await p.setString('cur_q', _currentQuestion);
+    await p.setString('cur_sol', _currentSolution);
+    await p.setString('cur_ans', _currentAnswer);
+    await p.setBool('wait_test', _awaitingTestAnswer);
+    await p.setStringList('used_q', _usedQuestions.take(150).toList());
   }
 
   void _startClock() {
@@ -225,41 +233,39 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
   }
 
   Future<void> _onClockExpired() async {
+    final count = _subjects.length;
+    final perSubject = (_maxQuestionsInSet / count).ceil().clamp(1, _maxQuestionsInSet);
     setState(() {
-      if (_subjIdx < _subjects.length - 1) {
-        final doneSubj = _currentSubject;
-        _subjIdx += 1;
-        _qIndexInPaper = 0;
-        _mode = 'solve';
-        _awaitingUnderstandConfirm = false;
-        _awaitingTestInput = false;
+      if (_activeSubjectIndex < count - 1) {
+        final done = _currentSubject;
+        _qNo = ((_activeSubjectIndex + 1) * perSubject + 1).clamp(1, _maxQuestionsInSet);
+        _mode = 'learn';
+        _awaitingTestAnswer = false;
         _leftSec = _timerSec;
         _feed.add(
           FeedItem(
             role: 'system',
-            title: '$doneSubj का टाइमर पूरा -> $_currentSubject शुरू',
-            body: 'अगले विषय "$_currentSubject" का टाइमर ($_clockText) शुरू हो गया है।',
+            title: '$done का समय पूरा -> $_currentSubject शुरू',
+            body: 'अब विषय "${_currentSubject}" (सवाल #$_qNo) और टाइमर ($_clockText) शुरू हो गया है।',
           ),
         );
       } else {
-        _subjIdx = 0;
-        _qIndexInPaper = 0;
-        _mode = 'solve';
-        _awaitingUnderstandConfirm = false;
-        _awaitingTestInput = false;
+        _qNo = 1;
+        _mode = 'learn';
+        _awaitingTestAnswer = false;
         _leftSec = _timerSec;
         _feed.add(
           FeedItem(
             role: 'system',
-            title: 'सभी विषयों का टाइमर चक्र पूरा',
-            body: 'अगला चरण शुरू हो रहा है।',
+            title: 'सभी विषयों का समय चक्र पूरा',
+            body: 'पहले विषय से नया अभ्यास चक्र शुरू हो रहा है।',
           ),
         );
       }
     });
     await _saveState();
     _scrollEnd();
-    await _startPaperQuestion(resetClock: false);
+    await _loadQuestion(resetClock: false);
     _startClock();
   }
 
@@ -269,20 +275,21 @@ class _SamajhAayaHomeState extends State<SamajhAayaHome> {
       .replaceAll(RegExp(r'\n{3,}'), '\n\n')
       .trim();
 
-  String _basePromptRules() {
+  String _rules() {
     final langLine = _lang == 'English'
-        ? 'Respond clearly in simple English.'
-        : 'स्पष्ट, शांत और सरल हिन्दी में उत्तर दो।';
-    final recentList = _usedQuestions.isEmpty
+        ? 'Explain step by step in simple, encouraging English.'
+        : 'बच्चे को एक अनुभवी, शांत और मददगार गुरु की तरह आसान हिन्दी में स्टेप-बाय-स्टेप समझाओ।';
+    final avoid = _usedQuestions.isEmpty
         ? 'कोई नहीं'
-        : _usedQuestions.skip((_usedQuestions.length - 20).clamp(0, _usedQuestions.length)).join(' | ');
+        : _usedQuestions.skip((_usedQuestions.length - 25).clamp(0, _usedQuestions.length)).join(' | ');
     return '''
 $langLine
 सख्त नियम:
-1. जवाब लिखने से पहले मन में पूरा गणित, तर्क और उत्तर पक्का कर लो।
+1. जवाब लिखने से पहले मन में पूरा गणित, तर्क और उत्तर पक्का कर लो। संख्याओं की गणना बिल्कुल गलत न हो।
 2. बीच में खुद को काटते हुए गलत संख्याएँ मत बदलो। "माफ करना", "रुकिए दोबारा जोड़ते हैं" या रूखी/अपमानजनक भाषा बिल्कुल मत लिखो।
-3. पहले पूछे गए इन प्रश्नों को दोबारा मत दोहराओ, हर बार अलग प्रैक्टिस प्रश्न बनाओ: $recentList
-4. Markdown (**, ##, ---, >) और LaTeX (\$) बिल्कुल मत लिखो।
+3. गणित और रीजनिंग में शॉर्ट ट्रिक और आसान कदम बताओ। GK/GS/संविधान/कंप्यूटर/भाषा में याद रखने की आसान ट्रिक/तथ्य बताओ।
+4. पहले पूछे गए इन प्रश्नों को मत दोहराओ, हर बार अलग परीक्षा प्रश्न बनाओ: $avoid
+5. Markdown (**, ##, ---, >) और LaTeX (\$) बिल्कुल मत लिखो।
 ''';
   }
 
@@ -314,7 +321,7 @@ $langLine
                 },
                 body: body,
               )
-              .timeout(const Duration(seconds: 25));
+              .timeout(const Duration(seconds: 30));
 
           if (res.statusCode == 200) {
             final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -342,8 +349,7 @@ $langLine
     throw Exception(lastErr);
   }
 
-  // पेपर का एक-एक सवाल और हल दिखाना
-  Future<void> _startPaperQuestion({bool resetClock = false}) async {
+  Future<void> _loadQuestion({bool resetClock = false}) async {
     if (_busy) return;
     if (resetClock) {
       _leftSec = _timerSec;
@@ -351,44 +357,44 @@ $langLine
     }
 
     setState(() {
-      _mode = 'solve';
-      _awaitingTestInput = false;
+      _mode = 'learn';
+      _awaitingTestAnswer = false;
       _busy = true;
-      _status = 'पेपर $_paperNo/$_totalPapers • $_currentSubject का सवाल ${_qIndexInPaper + 1} तैयार हो रहा है...';
+      _status = 'पेपर $_paperNo/$_totalPapers • $_currentSubject • सवाल $_qNo/$_maxQuestionsInSet...';
     });
 
     try {
       final prompt = '''
-${_basePromptRules()}
+${_rules()}
 कोर्स: $_course
 प्रैक्टिस पेपर: $_paperNo / $_totalPapers
+सभी विषय (${_subjects.length}): ${_subjects.join(', ')}
+वर्तमान विषय (सवाल $_qNo/$_maxQuestionsInSet के हिसाब से): $_currentSubject
+
+सिर्फ वर्तमान विषय "$_currentSubject" का 1 परीक्षा सवाल और उसका स्टेप-बाय-स्टेप हल इस तरह लिखो:
 विषय: $_currentSubject
-सवाल क्रमांक: ${_qIndexInPaper + 1} / $_questionsPerPaper
-
-इस पेपर के लिए एक स्पष्ट परीक्षा सवाल और उसका सही हल इस तरह लिखो:
 सवाल: [यहाँ प्रश्न लिखें]
-हल: [यहाँ स्पष्ट चरणबद्ध हल लिखें]
-पक्का उत्तर: [यहाँ अंतिम एकल/स्पष्ट उत्तर लिखें]
-
-क्या यह हल समझ आ गया? (हां लिखें या "दोबारा" लिखें)
+स्टेप-बाय-स्टेप हल: [आसान चरणों में हल लिखें]
+शॉर्ट ट्रिक / याद रखने की ट्रिक: [परीक्षा की ट्रिक लिखें]
+पक्का उत्तर: [अंतिम उत्तर लिखें]
 ''';
-      final raw = await _callGemini(prompt);
-      final qMatch = RegExp(r'सवाल:\s*(.*)').firstMatch(raw);
-      final aMatch = RegExp(r'पक्का उत्तर:\s*(.*)').firstMatch(raw);
-      final qText = qMatch?.group(1)?.trim() ?? raw;
-      final ansKey = aMatch?.group(1)?.trim() ?? '';
+      final out = await _callGemini(prompt);
+      final qMatch = RegExp(r'सवाल:\s*(.*)').firstMatch(out);
+      final aMatch = RegExp(r'पक्का उत्तर:\s*(.*)').firstMatch(out);
+      final qStr = qMatch?.group(1)?.trim() ?? out;
+      final ansStr = aMatch?.group(1)?.trim() ?? '';
 
-      _usedQuestions.add(qText.length > 65 ? qText.substring(0, 65) : qText);
+      _usedQuestions.add(qStr.length > 65 ? qStr.substring(0, 65) : qStr);
 
       setState(() {
-        _currentQuestionText = qText;
-        _currentAnswerKey = ansKey;
-        _awaitingUnderstandConfirm = true;
+        _currentQuestion = qStr;
+        _currentSolution = out;
+        _currentAnswer = ansStr;
         _feed.add(
           FeedItem(
             role: 'assistant',
-            title: 'पेपर $_paperNo/$_totalPapers • $_currentSubject (सवाल ${_qIndexInPaper + 1}/$_questionsPerPaper)',
-            body: raw,
+            title: 'पेपर $_paperNo/$_totalPapers • $_currentSubject • सवाल $_qNo/$_maxQuestionsInSet',
+            body: out,
           ),
         );
       });
@@ -396,46 +402,69 @@ ${_basePromptRules()}
     } catch (e) {
       _snack(e.toString());
     } finally {
-      setState(() {
-        _busy = false;
-        _status = '';
-      });
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = '';
+        });
+      }
       _scrollEnd();
     }
   }
 
-  // पेपर पूरा होने के बाद उसी टाइप का टेस्ट प्रश्न देना
-  Future<void> _startSameTypeTest() async {
+  Future<void> _onNextPressed() async {
+    if (_busy) return;
+    if (_qNo < _maxQuestionsInSet) {
+      final prevSubj = _currentSubject;
+      setState(() {
+        _qNo += 1;
+        _mode = 'learn';
+        _awaitingTestAnswer = false;
+      });
+      if (_currentSubject != prevSubj) {
+        _feed.add(
+          FeedItem(
+            role: 'system',
+            title: 'अब नया विषय शुरू: $_currentSubject',
+            body: '100 सवालों के क्रम में अब "$_currentSubject" के सवाल चलेंगे।',
+          ),
+        );
+      }
+      await _saveState();
+      await _loadQuestion(resetClock: false);
+    } else {
+      await _startSameTypeTest(resetScore: true);
+    }
+  }
+
+  Future<void> _explainFromRoot() async {
     if (_busy) return;
     setState(() {
-      _mode = 'test';
-      _awaitingUnderstandConfirm = false;
-      _awaitingTestInput = true;
       _busy = true;
-      _status = 'पेपर $_paperNo के टाइप का टेस्ट प्रश्न तैयार हो रहा है...';
+      _status = 'बुनियादी टॉपिक (जड़) से आसान तरीका तैयार हो रहा है...';
     });
 
     try {
       final prompt = '''
-${_basePromptRules()}
+${_rules()}
 कोर्स: $_course
-प्रैक्टिस पेपर: $_paperNo / $_totalPapers
 विषय: $_currentSubject
-टेस्ट प्रयास: ${_testAttempts + 1}
+अटका हुआ सवाल: $_currentQuestion
+पिछला हल: ${_currentSolution.length > 700 ? _currentSolution.substring(0, 700) : _currentSolution}
 
-अभी जो सवाल हल कराया गया था, उसी टाइप का एक नया परीक्षा प्रश्न पूछो।
-साथ में उत्तर मत लिखो। सिर्फ सवाल लिखो और नीचे उत्तर भेजने को कहो।
+बच्चे को यह सवाल समझ नहीं आया है।
+इसे जड़ से समझाओ:
+1. जड़ / पुराना बुनियादी नियम: सबसे पहले वाली बुनियादी बात/नियम शुरुआत से समझाओ।
+2. आसान उदाहरण: सरल उदाहरण से समझाओ।
+3. दोबारा उसी सवाल का हल: आसान कदमों में हल दिखाओ।
 ''';
-      final qText = await _callGemini(prompt);
-      _usedQuestions.add(qText.length > 65 ? qText.substring(0, 65) : qText);
-
+      final exp = await _callGemini(prompt);
       setState(() {
-        _currentQuestionText = qText;
         _feed.add(
           FeedItem(
             role: 'assistant',
-            title: 'उसी टाइप का टेस्ट • पेपर $_paperNo • प्रयास #${_testAttempts + 1}',
-            body: qText,
+            title: 'जड़ से आसान समझ • $_currentSubject (सवाल $_qNo/$_maxQuestionsInSet)',
+            body: exp,
           ),
         );
       });
@@ -443,22 +472,73 @@ ${_basePromptRules()}
     } catch (e) {
       _snack(e.toString());
     } finally {
-      setState(() {
-        _busy = false;
-        _status = '';
-      });
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = '';
+        });
+      }
       _scrollEnd();
     }
   }
 
-  bool _isAffirmative(String input) {
-    final s = input.trim().toLowerCase();
-    return s == 'हां' || s == 'हाँ' || s == 'ha' || s == 'haan' || s == 'yes' || s == 'next' || s == 'आगे' || s == 'समझ आ गया';
-  }
+  Future<void> _startSameTypeTest({bool resetScore = false}) async {
+    if (_busy) return;
+    if (resetScore) {
+      _testScore = 0;
+      _testTotal = 0;
+    }
 
-  bool _isRepeatRequest(String input) {
-    final s = input.trim().toLowerCase();
-    return s == 'नहीं' || s == 'nahi' || s == 'no' || s == 'दोबारा' || s == 'फिर से' || s == 'repeat';
+    setState(() {
+      _mode = 'test';
+      _awaitingTestAnswer = true;
+      _busy = true;
+      _status = 'उसी टाइप का टेस्ट प्रश्न तैयार हो रहा है...';
+    });
+
+    try {
+      final prompt = '''
+${_rules()}
+कोर्स: $_course
+पेपर: $_paperNo/$_totalPapers
+विषय: $_currentSubject
+अभ्यास सवाल व ट्रिक संदर्भ: $_currentQuestion | $_currentAnswer
+
+अब तक पढ़े गए सवालों के टाइप का 1 नया टेस्ट प्रश्न पूछो ताकि बच्चे के नंबर और समझ का पता लग सके।
+उत्तर या हल साथ में मत लिखो। नीचे लिखो:
+टेस्ट प्रश्न: [यहाँ प्रश्न लिखें]
+जांच उत्तर: [यहाँ सही उत्तर लिखें]
+''';
+      final raw = await _callGemini(prompt);
+      final qMatch = RegExp(r'टेस्ट प्रश्न:\s*([\s\S]*?)(?=जांच उत्तर|$)').firstMatch(raw);
+      final aMatch = RegExp(r'जांच उत्तर:\s*([\s\S]*)').firstMatch(raw);
+
+      final qOnly = (qMatch?.group(1) ?? raw).trim();
+      final ansOnly = (aMatch?.group(1) ?? '').trim();
+
+      setState(() {
+        _currentQuestion = qOnly;
+        _currentAnswer = ansOnly;
+        _feed.add(
+          FeedItem(
+            role: 'assistant',
+            title: 'उसी टाइप का टेस्ट • स्कोर: $_testScore/$_testTotal',
+            body: qOnly,
+          ),
+        );
+      });
+      await _saveState();
+    } catch (e) {
+      _snack(e.toString());
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = '';
+        });
+      }
+      _scrollEnd();
+    }
   }
 
   Future<void> _handleInput(String text, {File? img}) async {
@@ -472,7 +552,7 @@ ${_basePromptRules()}
       _feed.add(
         FeedItem(
           role: 'user',
-          title: 'आपका इनपुट',
+          title: 'आपका उत्तर / सवाल',
           body: t.isNotEmpty ? t : 'छवि भेजी गई',
           imageFile: img,
         ),
@@ -481,73 +561,16 @@ ${_basePromptRules()}
     _scrollEnd();
 
     try {
-      // 1. सॉल्व मोड में: समझ आया ("हां") या दोबारा ("नहीं")
-      if (_mode == 'solve' && _awaitingUnderstandConfirm && img == null) {
-        if (_isRepeatRequest(t)) {
-          final repeatPrompt = '''
-${_basePromptRules()}
-सवाल: $_currentQuestionText
-छात्र ने कहा कि यह हल दोबारा समझाएं।
-इसे और आसान शब्दों में कदम-दर-कदम दोबारा समझाओ और अंत में पूछो: क्या अब समझ आ गया?
-''';
-          final exp = await _callGemini(repeatPrompt);
-          setState(() {
-            _feed.add(
-              FeedItem(
-                role: 'assistant',
-                title: 'दोबारा समझें • सवाल ${_qIndexInPaper + 1}/$_questionsPerPaper',
-                body: exp,
-              ),
-            );
-          });
-          await _saveState();
-          return;
-        }
-
-        if (_isAffirmative(t)) {
-          if (_qIndexInPaper < _questionsPerPaper - 1) {
-            setState(() {
-              _qIndexInPaper += 1;
-              _awaitingUnderstandConfirm = false;
-            });
-            await _saveState();
-            setState(() => _busy = false);
-            await _startPaperQuestion(resetClock: false);
-            return;
-          } else {
-            // पेपर के सभी सवाल सॉल्व हो गए -> उसी टाइप का टेस्ट शुरू
-            setState(() {
-              _awaitingUnderstandConfirm = false;
-              _testAttempts = 0;
-            });
-            await _saveState();
-            setState(() => _busy = false);
-            await _startSameTypeTest();
-            return;
-          }
-        }
-      }
-
-      // 2. टेस्ट मोड में: बिना असली/सही उत्तर के कभी पास न करें
-      if (_mode == 'test' && _awaitingTestInput) {
+      if (_mode == 'test' && _awaitingTestAnswer) {
         final lower = t.toLowerCase();
-        final looksLikeEmptyOrSkip = t.isEmpty && img == null
-            ? true
-            : (lower == 'next' ||
-                lower == 'skip' ||
-                t == 'आगे' ||
-                t == 'पता नहीं' ||
-                t == 'नहीं पता' ||
-                _isAffirmative(t));
-
-        if (looksLikeEmptyOrSkip) {
+        if (lower == 'next' || lower == 'skip' || t == 'आगे' || t == 'पता नहीं' || t == 'नहीं पता') {
           setState(() {
-            _testAttempts += 1;
+            _testTotal += 1;
             _feed.add(
               FeedItem(
                 role: 'assistant',
-                title: 'टेस्ट परिणाम: फेल (सही उत्तर दें)',
-                body: 'सिर्फ "next" या खाली जवाब से टेस्ट पास नहीं होता। पहले इस सवाल का सही उत्तर लिखें या हल भेजें:\n\n$_currentQuestionText',
+                title: 'टेस्ट नंबर: $_testScore/$_testTotal (उत्तर नहीं दिया)',
+                body: 'सिर्फ "next" लिखने से नंबर नहीं मिलते। इस प्रश्न का उत्तर लिखें या "जड़ से समझाओ" से सीखें:\n\n$_currentQuestion',
               ),
             );
           });
@@ -555,90 +578,59 @@ ${_basePromptRules()}
           return;
         }
 
-        final evalPrompt = '''
-${_basePromptRules()}
-कोर्स: $_course
-प्रैक्टिस पेपर: $_paperNo / $_totalPapers
-विषय: $_currentSubject
-टेस्ट प्रश्न: $_currentQuestionText
-मानक उत्तर संकेत: $_currentAnswerKey
+        final checkPrompt = '''
+${_rules()}
+टेस्ट प्रश्न: $_currentQuestion
+सही उत्तर: $_currentAnswer
 छात्र का उत्तर: $t
 
-सख्त मूल्यांकन नियम:
-- छात्र का उत्तर सच में सही और तार्किक हो तभी VERDICT: PASS लिखें।
-- यदि उत्तर गलत, अधूरा या अनुमान/तुक्का हो तो VERDICT: FAIL लिखें।
+जांचें कि छात्र का उत्तर सही है या गलत।
+पहली लाइन में लिखें:
+RESULT: CORRECT या RESULT: WRONG
 
-पहले एक लाइन में लिखें:
-VERDICT: PASS या VERDICT: FAIL
-
-फिर नीचे सरल भाषा में लिखें:
-1. सही उत्तर और स्पष्ट हल
-2. मुख्य सीख
+फिर नीचे लिखें:
+1. सही उत्तर और शॉर्ट ट्रिक हल
+2. बच्चे को क्या समझ आया और कहाँ सुधार करें
 ''';
-        final rawEval = await _callGemini(evalPrompt, img: img);
-        final isPass = rawEval.contains('VERDICT: PASS') && !rawEval.contains('VERDICT: FAIL');
-        final displayBody = rawEval
-            .replaceAll('VERDICT: PASS', isPass ? 'टेस्ट परिणाम: पास' : 'टेस्ट परिणाम: फेल')
-            .replaceAll('VERDICT: FAIL', 'टेस्ट परिणाम: फेल (दोबारा अभ्यास ज़रूरी)')
+        final rawCheck = await _callGemini(checkPrompt, img: img);
+        final isCorrect = rawCheck.contains('RESULT: CORRECT') && !rawCheck.contains('RESULT: WRONG');
+        final cleanBody = rawCheck
+            .replaceAll('RESULT: CORRECT', 'परिणाम: सही उत्तर (+1 नंबर) ✓')
+            .replaceAll('RESULT: WRONG', 'परिणाम: गलत उत्तर (0 नंबर) • ट्रिक से सीखें')
             .trim();
 
         setState(() {
-          if (isPass) {
-            _testAttempts = 0;
-            _awaitingTestInput = false;
-            _mode = 'solve';
-            _qIndexInPaper = 0;
-            if (_paperNo < _totalPapers) {
-              _paperNo += 1;
-            }
-            if (_subjIdx < _subjects.length - 1) {
-              _subjIdx += 1;
-            } else {
-              _subjIdx = 0;
-            }
-            _leftSec = _timerSec;
-          } else {
-            _testAttempts += 1;
-          }
-
+          _testTotal += 1;
+          if (isCorrect) _testScore += 1;
           _feed.add(
             FeedItem(
               role: 'assistant',
-              title: isPass
-                  ? 'टेस्ट पास • अगला पेपर $_paperNo/$_totalPapers खुला'
-                  : 'टेस्ट फेल • इसी टाइप का दोबारा प्रयास करें',
-              body: displayBody,
-              passed: isPass,
+              title: 'टेस्ट नंबर: $_testScore/$_testTotal',
+              body: cleanBody,
+              passed: isCorrect,
             ),
           );
         });
         await _saveState();
-
-        if (isPass) {
-          _startClock();
-          setState(() => _busy = false);
-          await _startPaperQuestion(resetClock: false);
-          return;
-        }
         return;
       }
 
-      // 3. सामान्य सवाल/डाउट का उत्तर
-      final generalPrompt = '''
-${_basePromptRules()}
+      final replyPrompt = '''
+${_rules()}
 कोर्स: $_course
-पेपर: $_paperNo/$_totalPapers • विषय: $_currentSubject
-छात्र का प्रश्न/उत्तर: $t
+पेपर: $_paperNo/$_totalPapers • विषय: $_currentSubject • सवाल $_qNo/$_maxQuestionsInSet
+मौजूदा सवाल: $_currentQuestion
+छात्र का संदेश: $t
 
-स्पष्ट, सही और छोटा उत्तर दो।
+बच्चे के सवाल या बात का स्पष्ट, सरल और मददगार उत्तर दें।
 ''';
-      final ans = await _callGemini(generalPrompt, img: img);
+      final reply = await _callGemini(replyPrompt, img: img);
       setState(() {
         _feed.add(
           FeedItem(
             role: 'assistant',
-            title: 'स्पष्ट हल • $_currentSubject',
-            body: ans,
+            title: 'गुरु मार्गदर्शन • $_currentSubject',
+            body: reply,
           ),
         );
       });
@@ -709,9 +701,9 @@ ${_basePromptRules()}
       builder: (ctx) => AlertDialog(
         title: const Text('प्लान व सक्सेस प्लेज'),
         content: const Text(
-          '• 50 डेली प्रैक्टिस पेपर + उसी टाइप के टेस्ट\n'
-          '• 10 दिन फ्री ट्रायल व किफायती डेली एक्सेस\n'
-          '• सक्सेस प्लेज: चयन/प्लेसमेंट पर ₹10,000 प्रतिबद्धता',
+          '• 100 सवाल सभी विषयों में बँटे (नेक्स्ट बटन + जड़ से समझ)\n'
+          '• उसी टाइप का टेस्ट व नंबर/स्कोर रिपोर्ट\n'
+          '• 10 दिन फ्री ट्रायल व सक्सेस प्लेज (₹10,000)',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ठीक है')),
@@ -726,22 +718,35 @@ ${_basePromptRules()}
     var l = _lang;
     var r = _rate;
     var mins = (_timerSec ~/ 60).clamp(1, 180);
+    var pNo = _paperNo;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLoc) => AlertDialog(
-          title: const Text('कोर्स, टाइमर व सेटिंग्स'),
+          title: const Text('कोर्स, पेपर, टाइमर व सेटिंग्स'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
                   value: c,
-                  decoration: const InputDecoration(labelText: 'कोर्स'),
+                  decoration: const InputDecoration(labelText: 'कोर्स चुनें'),
                   items: _courses.keys.map((k) => DropdownMenuItem(value: k, child: Text(k))).toList(),
                   onChanged: (v) {
                     if (v != null) setLoc(() => c = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int>(
+                  value: pNo,
+                  decoration: const InputDecoration(labelText: 'प्रैक्टिस पेपर नंबर (1-50)'),
+                  items: List.generate(
+                    _totalPapers,
+                    (idx) => DropdownMenuItem(value: idx + 1, child: Text('पेपर ${idx + 1} / $_totalPapers')),
+                  ),
+                  onChanged: (v) {
+                    if (v != null) setLoc(() => pNo = v);
                   },
                 ),
                 const SizedBox(height: 10),
@@ -785,30 +790,23 @@ ${_basePromptRules()}
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('रद्द')),
             FilledButton(
               onPressed: () async {
-                final courseChanged = _course != c;
                 setState(() {
                   _apiKey = keyCtrl.text.trim();
                   _course = c;
+                  _paperNo = pNo;
+                  _qNo = 1;
                   _lang = l;
                   _rate = r;
                   _timerSec = mins * 60;
                   _leftSec = _timerSec;
-                  if (courseChanged) {
-                    _paperNo = 1;
-                    _qIndexInPaper = 0;
-                    _subjIdx = 0;
-                    _mode = 'solve';
-                    _testAttempts = 0;
-                    _awaitingUnderstandConfirm = false;
-                    _awaitingTestInput = false;
-                    _feed.clear();
-                  }
+                  _mode = 'learn';
+                  _awaitingTestAnswer = false;
                 });
                 await _saveState();
                 await _tts.setLanguage(_lang == 'English' ? 'en-IN' : 'hi-IN');
                 await _tts.setSpeechRate(_rate);
                 if (ctx.mounted) Navigator.pop(ctx);
-                await _startPaperQuestion(resetClock: true);
+                await _loadQuestion(resetClock: true);
               },
               child: const Text('सेव व शुरू करें'),
             ),
@@ -844,19 +842,19 @@ ${_basePromptRules()}
                   child: Row(
                     children: [
                       OutlinedButton.icon(
-                        onPressed: _busy ? null : () => _handleInput('नहीं'),
-                        icon: const Icon(Icons.replay, size: 16),
-                        label: const Text('दोबारा समझाओ'),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: _busy ? null : () => _handleInput('हां'),
-                        icon: const Icon(Icons.check_circle_outline, size: 16),
-                        label: const Text('हां, अगला सवाल'),
+                        onPressed: _busy ? null : _explainFromRoot,
+                        icon: const Icon(Icons.account_tree, size: 16),
+                        label: const Text('जड़ से समझाओ'),
                       ),
                       const SizedBox(width: 8),
                       FilledButton.icon(
-                        onPressed: _busy ? null : _startSameTypeTest,
+                        onPressed: _busy ? null : _onNextPressed,
+                        icon: const Icon(Icons.arrow_forward, size: 16),
+                        label: Text(_qNo < _maxQuestionsInSet ? 'नेक्स्ट' : 'टेस्ट शुरू करें'),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: _busy ? null : () => _startSameTypeTest(resetScore: _mode != 'test'),
                         icon: const Icon(Icons.quiz, size: 16),
                         label: const Text('उसी टाइप का टेस्ट'),
                       ),
@@ -927,7 +925,7 @@ ${_basePromptRules()}
                     child: TextField(
                       controller: _msgCtrl,
                       decoration: const InputDecoration(
-                        hintText: 'हां / नहीं / टेस्ट उत्तर या सवाल लिखें...',
+                        hintText: 'टेस्ट उत्तर या अपना सवाल लिखें...',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
