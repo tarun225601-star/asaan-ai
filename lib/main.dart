@@ -27,49 +27,45 @@ class SamajhAayaApp extends StatelessWidget {
         colorSchemeSeed: Colors.indigo,
         scaffoldBackgroundColor: const Color(0xFFF6F7FB),
       ),
-      home: const StudyHomeScreen(),
+      home: const SamajhAayaHome(),
     );
   }
 }
 
-class ChatEntry {
-  final String id;
+class FeedItem {
   final String role; // 'user' | 'assistant' | 'system'
   final String title;
   final String body;
   final File? imageFile;
-  final String? badge;
-  final bool isPass;
+  final bool passed;
 
-  ChatEntry({
-    required this.id,
+  FeedItem({
     required this.role,
     required this.title,
     required this.body,
     this.imageFile,
-    this.badge,
-    this.isPass = false,
+    this.passed = false,
   });
 }
 
-class StudyHomeScreen extends StatefulWidget {
-  const StudyHomeScreen({super.key});
+class SamajhAayaHome extends StatefulWidget {
+  const SamajhAayaHome({super.key});
 
   @override
-  State<StudyHomeScreen> createState() => _StudyHomeScreenState();
+  State<SamajhAayaHome> createState() => _SamajhAayaHomeState();
 }
 
-class _StudyHomeScreenState extends State<StudyHomeScreen> {
-  final TextEditingController _inputController = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
-  final FlutterTts _tts = FlutterTts();
-  final SpeechToText _stt = SpeechToText();
-  final ImagePicker _picker = ImagePicker();
+class _SamajhAayaHomeState extends State<SamajhAayaHome> {
+  final _msgCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
+  final _tts = FlutterTts();
+  final _stt = SpeechToText();
+  final _picker = ImagePicker();
 
-  final List<ChatEntry> _entries = [];
+  static const int _totalPapers = 50;
+  static const int _questionsPerPaper = 5;
 
-  // हर कोर्स के असली विषय
-  static const Map<String, List<String>> _courseSubjects = {
+  static const Map<String, List<String>> _courses = {
     'दिल्ली पुलिस (Delhi Police)': [
       'सामान्य ज्ञान व करंट अफेयर्स',
       'तर्कशक्ति / रीजनिंग',
@@ -100,662 +96,721 @@ class _StudyHomeScreenState extends State<StudyHomeScreen> {
     ],
   };
 
-  String _selectedCourse = 'दिल्ली पुलिस (Delhi Police)';
-  String _language = 'हिन्दी';
-  String _apiKey = '';
-  double _speechRate = 0.45;
-  bool _isListening = false;
-  bool _isBusy = false;
-  String _statusText = '';
+  final List<FeedItem> _feed = [];
+  final List<String> _usedQuestions = [];
 
-  // विषय व टाइमर स्टेट
-  int _dayNumber = 1;
-  int _currentSubjectIndex = 0;
-  int _subjectSecondsTotal = 3600; // डिफ़ॉल्ट 1 घंटा (60 मिनट)
-  int _remainingSeconds = 3600;
-  bool _finalTestMode = false;
-  bool _currentSubjectTestPassed = false;
-  int _subjectAttempts = 0;
-  Timer? _countdownTimer;
+  String _course = 'दिल्ली पुलिस (Delhi Police)';
+  String _lang = 'हिन्दी';
+  String _apiKey = '';
+  double _rate = 0.45;
+  bool _listening = false;
+  bool _busy = false;
+  String _status = '';
+
+  // 50 प्रैक्टिस पेपर व विषय टाइमर स्टेट
+  int _paperNo = 1; // 1 से 50
+  int _qIndexInPaper = 0; // 0 से 4
+  int _subjIdx = 0;
+  int _timerSec = 3600;
+  int _leftSec = 3600;
+  int _testAttempts = 0;
+
+  // मोड: 'solve' (एक-एक सवाल व हल) | 'test' (उसी टाइप का टेस्ट)
+  String _mode = 'solve';
+  String _currentQuestionText = '';
+  String _currentAnswerKey = '';
+  bool _awaitingUnderstandConfirm = false;
+  bool _awaitingTestInput = false;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    _initPrefs();
-    _initTts();
+    _loadAndStart();
   }
 
   @override
   void dispose() {
-    _countdownTimer?.cancel();
-    _inputController.dispose();
-    _scrollController.dispose();
+    _timer?.cancel();
+    _msgCtrl.dispose();
+    _scrollCtrl.dispose();
     _tts.stop();
     super.dispose();
   }
 
   List<String> get _subjects =>
-      _courseSubjects[_selectedCourse] ?? _courseSubjects['सामान्य प्रतियोगी परीक्षा']!;
+      _courses[_course] ?? _courses['सामान्य प्रतियोगी परीक्षा']!;
 
-  String get _formattedTimer {
-    final hrs = _remainingSeconds ~/ 3600;
-    final mins = (_remainingSeconds % 3600) ~/ 60;
-    final secs = _remainingSeconds % 60;
-    if (hrs > 0) {
-      return '${hrs.toString().padLeft(2, '0')}:${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
-    }
-    return '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+  String get _currentSubject =>
+      _subjects[_subjIdx.clamp(0, _subjects.length - 1)];
+
+  String get _clockText {
+    final h = _leftSec ~/ 3600;
+    final m = (_leftSec % 3600) ~/ 60;
+    final s = _leftSec % 60;
+    return h > 0
+        ? '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}'
+        : '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
-  String get _currentStageLabel {
-    if (_finalTestMode) {
-      return 'दिन $_dayNumber • फाइनल टेस्ट (सभी ${_subjects.length} विषय) • $_formattedTimer';
-    }
-    final subj = _subjects[_currentSubjectIndex.clamp(0, _subjects.length - 1)];
-    final testTag = _currentSubjectTestPassed ? 'टेस्ट पास ✓' : 'टेस्ट बाकी';
-    return 'दिन $_dayNumber • विषय ${_currentSubjectIndex + 1}/${_subjects.length}: $subj ($testTag) • $_formattedTimer';
+  String get _stageSummary {
+    final modeLabel = _mode == 'test' ? 'उसी टाइप का टेस्ट' : 'पेपर हल (सवाल ${_qIndexInPaper + 1}/$_questionsPerPaper)';
+    return 'पेपर $_paperNo/$_totalPapers • विषय ${_subjIdx + 1}/${_subjects.length}: $_currentSubject • $modeLabel • $_clockText';
   }
 
-  Future<void> _initPrefs() async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> _loadAndStart() async {
+    final p = await SharedPreferences.getInstance();
     setState(() {
-      _apiKey = prefs.getString('gemini_api_key') ?? '';
-      _selectedCourse = prefs.getString('selected_course') ?? 'दिल्ली पुलिस (Delhi Police)';
-      if (!_courseSubjects.containsKey(_selectedCourse)) {
-        _selectedCourse = 'दिल्ली पुलिस (Delhi Police)';
-      }
-      _language = prefs.getString('language') ?? 'हिन्दी';
-      _speechRate = prefs.getDouble('speech_rate') ?? 0.45;
-      _dayNumber = prefs.getInt('day_number') ?? 1;
-      _currentSubjectIndex = (prefs.getInt('current_subject_index') ?? 0)
-          .clamp(0, _subjects.length - 1);
-      _subjectSecondsTotal = prefs.getInt('subject_seconds_total') ?? 3600;
-      _remainingSeconds = prefs.getInt('remaining_seconds') ?? _subjectSecondsTotal;
-      _finalTestMode = prefs.getBool('final_test_mode') ?? false;
-      _currentSubjectTestPassed = prefs.getBool('subject_test_passed') ?? false;
-      _subjectAttempts = prefs.getInt('subject_attempts') ?? 0;
+      _apiKey = p.getString('api_key') ?? '';
+      _course = p.getString('course') ?? 'दिल्ली पुलिस (Delhi Police)';
+      if (!_courses.containsKey(_course)) _course = 'दिल्ली पुलिस (Delhi Police)';
+      _lang = p.getString('lang') ?? 'हिन्दी';
+      _rate = p.getDouble('rate') ?? 0.45;
+      _paperNo = (p.getInt('paper_no') ?? 1).clamp(1, _totalPapers);
+      _qIndexInPaper = (p.getInt('q_idx') ?? 0).clamp(0, _questionsPerPaper - 1);
+      _subjIdx = (p.getInt('subj_idx') ?? 0).clamp(0, _subjects.length - 1);
+      _timerSec = p.getInt('timer_sec') ?? 3600;
+      _leftSec = p.getInt('left_sec') ?? _timerSec;
+      _testAttempts = p.getInt('test_attempts') ?? 0;
+      _mode = p.getString('mode') ?? 'solve';
+      _currentQuestionText = p.getString('cur_q') ?? '';
+      _currentAnswerKey = p.getString('cur_ans') ?? '';
+      _awaitingUnderstandConfirm = p.getBool('wait_confirm') ?? false;
+      _awaitingTestInput = p.getBool('wait_test') ?? false;
+      _usedQuestions.clear();
+      _usedQuestions.addAll(p.getStringList('used_q') ?? []);
     });
 
-    if (_entries.isEmpty) {
-      await _loadCourseLineByLine(autoStartTimer: true);
+    await _tts.setLanguage(_lang == 'English' ? 'en-IN' : 'hi-IN');
+    await _tts.setSpeechRate(_rate);
+
+    if (_feed.isEmpty) {
+      await _startPaperQuestion(resetClock: true);
     } else {
-      _startTimerLoop();
+      _startClock();
     }
   }
 
-  Future<void> _savePrefs() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('gemini_api_key', _apiKey);
-    await prefs.setString('selected_course', _selectedCourse);
-    await prefs.setString('language', _language);
-    await prefs.setDouble('speech_rate', _speechRate);
-    await prefs.setInt('day_number', _dayNumber);
-    await prefs.setInt('current_subject_index', _currentSubjectIndex);
-    await prefs.setInt('subject_seconds_total', _subjectSecondsTotal);
-    await prefs.setInt('remaining_seconds', _remainingSeconds);
-    await prefs.setBool('final_test_mode', _finalTestMode);
-    await prefs.setBool('subject_test_passed', _currentSubjectTestPassed);
-    await prefs.setInt('subject_attempts', _subjectAttempts);
+  Future<void> _saveState() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('api_key', _apiKey);
+    await p.setString('course', _course);
+    await p.setString('lang', _lang);
+    await p.setDouble('rate', _rate);
+    await p.setInt('paper_no', _paperNo);
+    await p.setInt('q_idx', _qIndexInPaper);
+    await p.setInt('subj_idx', _subjIdx);
+    await p.setInt('timer_sec', _timerSec);
+    await p.setInt('left_sec', _leftSec);
+    await p.setInt('test_attempts', _testAttempts);
+    await p.setString('mode', _mode);
+    await p.setString('cur_q', _currentQuestionText);
+    await p.setString('cur_ans', _currentAnswerKey);
+    await p.setBool('wait_confirm', _awaitingUnderstandConfirm);
+    await p.setBool('wait_test', _awaitingTestInput);
+    await p.setStringList('used_q', _usedQuestions.take(80).toList());
   }
 
-  Future<void> _initTts() async {
-    await _tts.setLanguage(_language == 'English' ? 'en-IN' : 'hi-IN');
-    await _tts.setSpeechRate(_speechRate);
-  }
-
-  void _startTimerLoop() {
-    _countdownTimer?.cancel();
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) async {
+  void _startClock() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (t) async {
       if (!mounted) return;
-      if (_remainingSeconds > 1) {
-        setState(() {
-          _remainingSeconds -= 1;
-        });
+      if (_leftSec > 1) {
+        setState(() => _leftSec -= 1);
       } else {
-        timer.cancel();
-        await _onSubjectTimerFinished();
+        t.cancel();
+        await _onClockExpired();
       }
     });
   }
 
-  Future<void> _onSubjectTimerFinished() async {
-    if (_finalTestMode) {
-      setState(() {
-        _remainingSeconds = 0;
-        _entries.add(
-          ChatEntry(
-            id: 'timer_final_${DateTime.now().millisecondsSinceEpoch}',
-            role: 'system',
-            title: 'फाइनल टेस्ट का समय समाप्त',
-            body: 'सभी ${_subjects.length} विषयों का समय पूरा हो गया। नीचे फाइनल टेस्ट का उत्तर दें या "फाइनल टेस्ट" बटन दबाएं।',
-            badge: _currentStageLabel,
-          ),
-        );
-      });
-      await _savePrefs();
-      _scrollToBottom();
-      return;
-    }
-
-    final finishedSubj = _subjects[_currentSubjectIndex.clamp(0, _subjects.length - 1)];
-
+  Future<void> _onClockExpired() async {
     setState(() {
-      if (_currentSubjectIndex < _subjects.length - 1) {
-        _currentSubjectIndex += 1;
-        _currentSubjectTestPassed = false;
-        _subjectAttempts = 0;
-        _remainingSeconds = _subjectSecondsTotal;
-        final nextSubj = _subjects[_currentSubjectIndex];
-        _entries.add(
-          ChatEntry(
-            id: 'next_subj_${DateTime.now().millisecondsSinceEpoch}',
+      if (_subjIdx < _subjects.length - 1) {
+        final doneSubj = _currentSubject;
+        _subjIdx += 1;
+        _qIndexInPaper = 0;
+        _mode = 'solve';
+        _awaitingUnderstandConfirm = false;
+        _awaitingTestInput = false;
+        _leftSec = _timerSec;
+        _feed.add(
+          FeedItem(
             role: 'system',
-            title: '$finishedSubj का टाइमर पूरा -> अब $nextSubj शुरू',
-            body: 'अगले विषय "$nextSubj" का टाइमर ($_formattedTimer) शुरू हो गया है। इसका टेस्ट पास करें और आगे बढ़ें।',
-            badge: _currentStageLabel,
+            title: '$doneSubj का टाइमर पूरा -> $_currentSubject शुरू',
+            body: 'अगले विषय "$_currentSubject" का टाइमर ($_clockText) शुरू हो गया है।',
           ),
         );
       } else {
-        _finalTestMode = true;
-        _remainingSeconds = _subjectSecondsTotal;
-        _entries.add(
-          ChatEntry(
-            id: 'all_done_${DateTime.now().millisecondsSinceEpoch}',
+        _subjIdx = 0;
+        _qIndexInPaper = 0;
+        _mode = 'solve';
+        _awaitingUnderstandConfirm = false;
+        _awaitingTestInput = false;
+        _leftSec = _timerSec;
+        _feed.add(
+          FeedItem(
             role: 'system',
-            title: 'सभी ${_subjects.length} विषयों का टाइमर पूरा • फाइनल टेस्ट खुला',
-            body: 'अब दिन $_dayNumber का फाइनल टेस्ट शुरू करें।',
-            badge: _currentStageLabel,
+            title: 'सभी विषयों का टाइमर चक्र पूरा',
+            body: 'अगला चरण शुरू हो रहा है।',
           ),
         );
       }
     });
-
-    await _savePrefs();
-    _scrollToBottom();
-    _startTimerLoop();
+    await _saveState();
+    _scrollEnd();
+    await _startPaperQuestion(resetClock: false);
+    _startClock();
   }
 
-  String _cleanText(String raw) {
-    var out = raw;
-    out = out.replaceAll(RegExp(r'\*\*|##|---|>'), '');
-    out = out.replaceAll(r'$', '');
-    out = out.replaceAll(RegExp(r'\n{3,}'), '\n\n');
-    return out.trim();
-  }
+  String _cleanText(String s) => s
+      .replaceAll(RegExp(r'\*\*|##|---|>'), '')
+      .replaceAll(r'$', '')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
 
-  String _strictAccuracyRules() {
-    final langLine = _language == 'English'
+  String _basePromptRules() {
+    final langLine = _lang == 'English'
         ? 'Respond clearly in simple English.'
-        : 'स्पष्ट और सरल हिन्दी में उत्तर दो।';
+        : 'स्पष्ट, शांत और सरल हिन्दी में उत्तर दो।';
+    final recentList = _usedQuestions.isEmpty
+        ? 'कोई नहीं'
+        : _usedQuestions.skip((_usedQuestions.length - 20).clamp(0, _usedQuestions.length)).join(' | ');
     return '''
 $langLine
-सख्त नियम (बिना गलती का नियम):
-1. जवाब लिखने से पहले मन में पूरा गणित और तर्क पक्का कर लो।
-2. जवाब के बीच में खुद को बार-बार काटते हुए संख्याएँ मत बदलो। "माफ करना", "रुकिए दोबारा जोड़ते हैं", या रूखी/अपमानजनक भाषा बिल्कुल मत लिखो।
-3. सवाल और हल लाइन-बाय-लाइन साफ क्रम में लिखो।
-4. Markdown के निशान (**, ##, ---, >) और LaTeX के \$ निशान बिल्कुल मत लिखो।
+सख्त नियम:
+1. जवाब लिखने से पहले मन में पूरा गणित, तर्क और उत्तर पक्का कर लो।
+2. बीच में खुद को काटते हुए गलत संख्याएँ मत बदलो। "माफ करना", "रुकिए दोबारा जोड़ते हैं" या रूखी/अपमानजनक भाषा बिल्कुल मत लिखो।
+3. पहले पूछे गए इन प्रश्नों को दोबारा मत दोहराओ, हर बार अलग प्रैक्टिस प्रश्न बनाओ: $recentList
+4. Markdown (**, ##, ---, >) और LaTeX (\$) बिल्कुल मत लिखो।
 ''';
   }
 
-  Future<String> _callGeminiWithFallback(String prompt, {File? imageFile}) async {
+  Future<String> _callGemini(String prompt, {File? img}) async {
     if (_apiKey.trim().isEmpty) {
-      throw Exception('ऊपर गियर आइकन (सेटिंग्स) में अपनी Gemini API Key सेव करें।');
+      throw Exception('ऊपर सेटिंग्स (गियर आइकन) में अपनी Gemini API Key सेव करें।');
     }
 
-    const models = [
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-3.5-flash-lite',
-    ];
+    const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
+    final imgPart = img != null
+        ? ',{"inline_data":{"mime_type":"image/jpeg","data":"${base64Encode(await img.readAsBytes())}"}}'
+        : '';
+    final body = '{"contents":[{"parts":[{"text":${jsonEncode(prompt)}}$imgPart]}]}';
+    var lastErr = 'जवाब प्राप्त नहीं हो सका।';
 
-    String extraPart = '';
-    if (imageFile != null) {
-      final bytes = await imageFile.readAsBytes();
-      final b64 = base64Encode(bytes);
-      extraPart = ',{"inline_data":{"mime_type":"image/jpeg","data":"$b64"}}';
-    }
-
-    final payload =
-        '{"contents":[{"parts":[{"text":${jsonEncode(prompt)}}$extraPart]}]}';
-
-    String lastError = 'जवाब प्राप्त नहीं हो सका।';
-
-    for (final model in models) {
+    for (final m in models) {
       final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent',
+        'https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent',
       );
-
       // अधिकतम 2 प्रयास (कोई अनंत लूप नहीं)
       for (int attempt = 1; attempt <= 2; attempt++) {
         try {
-          final response = await http
+          final res = await http
               .post(
                 uri,
                 headers: {
                   'Content-Type': 'application/json',
                   'x-goog-api-key': _apiKey.trim(),
                 },
-                body: payload,
+                body: body,
               )
               .timeout(const Duration(seconds: 25));
 
-          if (response.statusCode == 200) {
-            final data = jsonDecode(response.body) as Map<String, dynamic>;
-            final candidates = data['candidates'] as List<dynamic>? ?? [];
-            if (candidates.isNotEmpty) {
-              final content =
-                  candidates.first['content'] as Map<String, dynamic>? ?? {};
-              final parts = content['parts'] as List<dynamic>? ?? [];
-              final text = parts
+          if (res.statusCode == 200) {
+            final data = jsonDecode(res.body) as Map<String, dynamic>;
+            final cands = data['candidates'] as List<dynamic>? ?? [];
+            if (cands.isNotEmpty) {
+              final parts = (cands.first['content'] as Map<String, dynamic>? ?? {})['parts']
+                      as List<dynamic>? ??
+                  [];
+              final txt = parts
                   .map((p) => (p as Map<String, dynamic>)['text']?.toString() ?? '')
                   .join('\n')
                   .trim();
-              if (text.isNotEmpty) {
-                return _cleanText(text);
-              }
+              if (txt.isNotEmpty) return _cleanText(txt);
             }
           } else {
-            lastError = 'मॉडल $model स्थिति ${response.statusCode}';
+            lastErr = '$m स्थिति ${res.statusCode}';
           }
         } on TimeoutException {
-          lastError = 'समय सीमा समाप्त ($model)';
+          lastErr = 'समय सीमा समाप्त ($m)';
         } catch (e) {
-          lastError = e.toString();
+          lastErr = e.toString();
         }
       }
     }
-
-    throw Exception(lastError);
+    throw Exception(lastErr);
   }
 
-  // कोर्स चुनते ही तुरंत सभी विषयों के सवाल और हल लाइन-बाय-लाइन दिखाना
-  Future<void> _loadCourseLineByLine({bool autoStartTimer = true}) async {
-    final subjectsList = _subjects.join(', ');
-    setState(() {
-      _entries.clear();
-      _entries.add(
-        ChatEntry(
-          id: 'course_hdr_${DateTime.now().millisecondsSinceEpoch}',
-          role: 'system',
-          title: '$_selectedCourse • कुल ${_subjects.length} विषय',
-          body: 'विषय: ${_subjects.asMap().entries.map((e) => '${e.key + 1}. ${e.value}').join(' | ')}\nटाइमर: $_formattedTimer (खत्म होने पर अपने आप अगला विषय शुरू होगा)',
-          badge: _currentStageLabel,
-        ),
-      );
-    });
-
-    if (autoStartTimer) {
-      _remainingSeconds = _subjectSecondsTotal;
-      _startTimerLoop();
-    }
-
-    if (_apiKey.trim().isEmpty) {
-      setState(() {
-        _entries.add(
-          ChatEntry(
-            id: 'need_key_${DateTime.now().millisecondsSinceEpoch}',
-            role: 'assistant',
-            title: 'लाइन-बाय-लाइन सवाल व हल',
-            body: 'कोर्स "$_selectedCourse" के ${_subjects.length} विषय सेट हो गए हैं। लाइव सवाल व हल तुरंत पाने के लिए ऊपर गियर आइकन (सेटिंग्स) में API Key डालें।',
-          ),
-        );
-      });
-      return;
+  // पेपर का एक-एक सवाल और हल दिखाना
+  Future<void> _startPaperQuestion({bool resetClock = false}) async {
+    if (_busy) return;
+    if (resetClock) {
+      _leftSec = _timerSec;
+      _startClock();
     }
 
     setState(() {
-      _isBusy = true;
-      _statusText = '$_selectedCourse के सभी ${_subjects.length} विषयों के सवाल व हल तैयार हो रहे हैं...';
+      _mode = 'solve';
+      _awaitingTestInput = false;
+      _busy = true;
+      _status = 'पेपर $_paperNo/$_totalPapers • $_currentSubject का सवाल ${_qIndexInPaper + 1} तैयार हो रहा है...';
     });
 
     try {
       final prompt = '''
-${_strictAccuracyRules()}
-कोर्स: $_selectedCourse
-विषय (${_subjects.length}): $subjectsList
+${_basePromptRules()}
+कोर्स: $_course
+प्रैक्टिस पेपर: $_paperNo / $_totalPapers
+विषय: $_currentSubject
+सवाल क्रमांक: ${_qIndexInPaper + 1} / $_questionsPerPaper
 
-प्रत्येक विषय के लिए लाइन-बाय-लाइन 2 महत्वपूर्ण परीक्षा सवाल और उनके तुरंत पक्के हल लिखो।
-हर लाइन साफ हो:
-विषय का नाम:
-सवाल 1: ...
-हल 1: ...
-सवाल 2: ...
-हल 2: ...
+इस पेपर के लिए एक स्पष्ट परीक्षा सवाल और उसका सही हल इस तरह लिखो:
+सवाल: [यहाँ प्रश्न लिखें]
+हल: [यहाँ स्पष्ट चरणबद्ध हल लिखें]
+पक्का उत्तर: [यहाँ अंतिम एकल/स्पष्ट उत्तर लिखें]
+
+क्या यह हल समझ आ गया? (हां लिखें या "दोबारा" लिखें)
 ''';
+      final raw = await _callGemini(prompt);
+      final qMatch = RegExp(r'सवाल:\s*(.*)').firstMatch(raw);
+      final aMatch = RegExp(r'पक्का उत्तर:\s*(.*)').firstMatch(raw);
+      final qText = qMatch?.group(1)?.trim() ?? raw;
+      final ansKey = aMatch?.group(1)?.trim() ?? '';
 
-      final content = await _callGeminiWithFallback(prompt);
-      final lines = content
-          .split('\n')
-          .map((l) => l.trim())
-          .where((l) => l.isNotEmpty)
-          .toList();
+      _usedQuestions.add(qText.length > 65 ? qText.substring(0, 65) : qText);
 
       setState(() {
-        _entries.add(
-          ChatEntry(
-            id: 'line_by_line_${DateTime.now().millisecondsSinceEpoch}',
+        _currentQuestionText = qText;
+        _currentAnswerKey = ansKey;
+        _awaitingUnderstandConfirm = true;
+        _feed.add(
+          FeedItem(
             role: 'assistant',
-            title: '$_selectedCourse • सवाल व हल (लाइन-बाय-लाइन)',
-            body: lines.join('\n'),
-            badge: 'कुल ${_subjects.length} विषय तैयार',
+            title: 'पेपर $_paperNo/$_totalPapers • $_currentSubject (सवाल ${_qIndexInPaper + 1}/$_questionsPerPaper)',
+            body: raw,
           ),
         );
       });
+      await _saveState();
     } catch (e) {
-      _showError(e.toString());
+      _snack(e.toString());
     } finally {
       setState(() {
-        _isBusy = false;
-        _statusText = '';
+        _busy = false;
+        _status = '';
       });
-      _scrollToBottom();
+      _scrollEnd();
     }
   }
 
-  Future<void> _startSubjectTest({bool isFinal = false}) async {
-    if (_isBusy) return;
-    final target = isFinal
-        ? 'सभी ${_subjects.length} विषय (फाइनल टेस्ट)'
-        : _subjects[_currentSubjectIndex.clamp(0, _subjects.length - 1)];
-
+  // पेपर पूरा होने के बाद उसी टाइप का टेस्ट प्रश्न देना
+  Future<void> _startSameTypeTest() async {
+    if (_busy) return;
     setState(() {
-      _isBusy = true;
-      _statusText = '$target का टेस्ट प्रश्न तैयार हो रहा है...';
+      _mode = 'test';
+      _awaitingUnderstandConfirm = false;
+      _awaitingTestInput = true;
+      _busy = true;
+      _status = 'पेपर $_paperNo के टाइप का टेस्ट प्रश्न तैयार हो रहा है...';
     });
 
     try {
       final prompt = '''
-${_strictAccuracyRules()}
-कोर्स: $_selectedCourse
-दिन: $_dayNumber
-टेस्ट: $target
-प्रयास: ${_subjectAttempts + 1}
+${_basePromptRules()}
+कोर्स: $_course
+प्रैक्टिस पेपर: $_paperNo / $_totalPapers
+विषय: $_currentSubject
+टेस्ट प्रयास: ${_testAttempts + 1}
 
-परीक्षा पैटर्न के अनुसार एक स्पष्ट और पक्का टेस्ट प्रश्न पूछो।
-प्रश्न के साथ उसका उत्तर मत लिखो।
+अभी जो सवाल हल कराया गया था, उसी टाइप का एक नया परीक्षा प्रश्न पूछो।
+साथ में उत्तर मत लिखो। सिर्फ सवाल लिखो और नीचे उत्तर भेजने को कहो।
 ''';
+      final qText = await _callGemini(prompt);
+      _usedQuestions.add(qText.length > 65 ? qText.substring(0, 65) : qText);
 
-      final qText = await _callGeminiWithFallback(prompt);
       setState(() {
-        if (isFinal) _finalTestMode = true;
-        _entries.add(
-          ChatEntry(
-            id: 'q_${DateTime.now().millisecondsSinceEpoch}',
+        _currentQuestionText = qText;
+        _feed.add(
+          FeedItem(
             role: 'assistant',
-            title: isFinal
-                ? 'फाइनल टेस्ट (प्रयास #${_subjectAttempts + 1})'
-                : 'विषय टेस्ट: $target (प्रयास #${_subjectAttempts + 1})',
+            title: 'उसी टाइप का टेस्ट • पेपर $_paperNo • प्रयास #${_testAttempts + 1}',
             body: qText,
-            badge: 'नीचे अपना उत्तर लिखें या बोलें',
           ),
         );
       });
-      await _savePrefs();
+      await _saveState();
     } catch (e) {
-      _showError(e.toString());
+      _snack(e.toString());
     } finally {
       setState(() {
-        _isBusy = false;
-        _statusText = '';
+        _busy = false;
+        _status = '';
       });
-      _scrollToBottom();
+      _scrollEnd();
     }
   }
 
-  Future<void> _handleUserSubmit(String text, {File? imageFile}) async {
-    final trimmed = text.trim();
-    if ((trimmed.isEmpty && imageFile == null) || _isBusy) return;
+  bool _isAffirmative(String input) {
+    final s = input.trim().toLowerCase();
+    return s == 'हां' || s == 'हाँ' || s == 'ha' || s == 'haan' || s == 'yes' || s == 'next' || s == 'आगे' || s == 'समझ आ गया';
+  }
 
-    _inputController.clear();
+  bool _isRepeatRequest(String input) {
+    final s = input.trim().toLowerCase();
+    return s == 'नहीं' || s == 'nahi' || s == 'no' || s == 'दोबारा' || s == 'फिर से' || s == 'repeat';
+  }
+
+  Future<void> _handleInput(String text, {File? img}) async {
+    final t = text.trim();
+    if ((t.isEmpty && img == null) || _busy) return;
+    _msgCtrl.clear();
 
     setState(() {
-      _isBusy = true;
-      _statusText = 'जवाब जाँचा जा रहा है...';
-      _entries.add(
-        ChatEntry(
-          id: 'u_${DateTime.now().millisecondsSinceEpoch}',
+      _busy = true;
+      _status = 'जाँच हो रही है...';
+      _feed.add(
+        FeedItem(
           role: 'user',
-          title: 'आपका उत्तर / सवाल',
-          body: trimmed.isNotEmpty ? trimmed : 'छवि भेजी गई',
-          imageFile: imageFile,
+          title: 'आपका इनपुट',
+          body: t.isNotEmpty ? t : 'छवि भेजी गई',
+          imageFile: img,
         ),
       );
     });
-    _scrollToBottom();
+    _scrollEnd();
 
     try {
-      final lastAssistant = _entries.reversed
-          .firstWhere(
-            (e) => e.role == 'assistant',
-            orElse: () => ChatEntry(id: '', role: 'assistant', title: '', body: ''),
-          )
-          .body;
-
-      final prompt = '''
-${_strictAccuracyRules()}
-कोर्स: $_selectedCourse
-वर्तमान स्थिति: $_currentStageLabel
-पिछला सवाल/संदर्भ: $lastAssistant
-छात्र का उत्तर/सवाल: $trimmed
-
-यदि यह किसी टेस्ट का उत्तर है, तो पहली लाइन में लिखो:
-"टेस्ट परिणाम: पास" या "टेस्ट परिणाम: फेल (दोबारा अभ्यास ज़रूरी)"
-
-इसके बाद इन 3 हिस्सों में स्पष्ट उत्तर दो:
-1. पक्का उत्तर और सही हल
-2. 10x तेज़ समझ
-3. शॉर्ट निचोड़
+      // 1. सॉल्व मोड में: समझ आया ("हां") या दोबारा ("नहीं")
+      if (_mode == 'solve' && _awaitingUnderstandConfirm && img == null) {
+        if (_isRepeatRequest(t)) {
+          final repeatPrompt = '''
+${_basePromptRules()}
+सवाल: $_currentQuestionText
+छात्र ने कहा कि यह हल दोबारा समझाएं।
+इसे और आसान शब्दों में कदम-दर-कदम दोबारा समझाओ और अंत में पूछो: क्या अब समझ आ गया?
 ''';
-
-      final answer = await _callGeminiWithFallback(prompt, imageFile: imageFile);
-      final passed = answer.contains('टेस्ट परिणाम: पास');
-
-      setState(() {
-        if (passed) {
-          _subjectAttempts = 0;
-          _currentSubjectTestPassed = true;
-          if (_finalTestMode) {
-            _dayNumber += 1;
-            _currentSubjectIndex = 0;
-            _finalTestMode = false;
-            _currentSubjectTestPassed = false;
-            _remainingSeconds = _subjectSecondsTotal;
-          } else if (_currentSubjectIndex < _subjects.length - 1) {
-            _currentSubjectIndex += 1;
-            _currentSubjectTestPassed = false;
-            _remainingSeconds = _subjectSecondsTotal;
-          } else {
-            _finalTestMode = true;
-            _remainingSeconds = _subjectSecondsTotal;
-          }
-        } else {
-          _subjectAttempts += 1;
+          final exp = await _callGemini(repeatPrompt);
+          setState(() {
+            _feed.add(
+              FeedItem(
+                role: 'assistant',
+                title: 'दोबारा समझें • सवाल ${_qIndexInPaper + 1}/$_questionsPerPaper',
+                body: exp,
+              ),
+            );
+          });
+          await _saveState();
+          return;
         }
 
-        _entries.add(
-          ChatEntry(
-            id: 'a_${DateTime.now().millisecondsSinceEpoch}',
+        if (_isAffirmative(t)) {
+          if (_qIndexInPaper < _questionsPerPaper - 1) {
+            setState(() {
+              _qIndexInPaper += 1;
+              _awaitingUnderstandConfirm = false;
+            });
+            await _saveState();
+            setState(() => _busy = false);
+            await _startPaperQuestion(resetClock: false);
+            return;
+          } else {
+            // पेपर के सभी सवाल सॉल्व हो गए -> उसी टाइप का टेस्ट शुरू
+            setState(() {
+              _awaitingUnderstandConfirm = false;
+              _testAttempts = 0;
+            });
+            await _saveState();
+            setState(() => _busy = false);
+            await _startSameTypeTest();
+            return;
+          }
+        }
+      }
+
+      // 2. टेस्ट मोड में: बिना असली/सही उत्तर के कभी पास न करें
+      if (_mode == 'test' && _awaitingTestInput) {
+        final lower = t.toLowerCase();
+        final looksLikeEmptyOrSkip = t.isEmpty && img == null
+            ? true
+            : (lower == 'next' ||
+                lower == 'skip' ||
+                t == 'आगे' ||
+                t == 'पता नहीं' ||
+                t == 'नहीं पता' ||
+                _isAffirmative(t));
+
+        if (looksLikeEmptyOrSkip) {
+          setState(() {
+            _testAttempts += 1;
+            _feed.add(
+              FeedItem(
+                role: 'assistant',
+                title: 'टेस्ट परिणाम: फेल (सही उत्तर दें)',
+                body: 'सिर्फ "next" या खाली जवाब से टेस्ट पास नहीं होता। पहले इस सवाल का सही उत्तर लिखें या हल भेजें:\n\n$_currentQuestionText',
+              ),
+            );
+          });
+          await _saveState();
+          return;
+        }
+
+        final evalPrompt = '''
+${_basePromptRules()}
+कोर्स: $_course
+प्रैक्टिस पेपर: $_paperNo / $_totalPapers
+विषय: $_currentSubject
+टेस्ट प्रश्न: $_currentQuestionText
+मानक उत्तर संकेत: $_currentAnswerKey
+छात्र का उत्तर: $t
+
+सख्त मूल्यांकन नियम:
+- छात्र का उत्तर सच में सही और तार्किक हो तभी VERDICT: PASS लिखें।
+- यदि उत्तर गलत, अधूरा या अनुमान/तुक्का हो तो VERDICT: FAIL लिखें।
+
+पहले एक लाइन में लिखें:
+VERDICT: PASS या VERDICT: FAIL
+
+फिर नीचे सरल भाषा में लिखें:
+1. सही उत्तर और स्पष्ट हल
+2. मुख्य सीख
+''';
+        final rawEval = await _callGemini(evalPrompt, img: img);
+        final isPass = rawEval.contains('VERDICT: PASS') && !rawEval.contains('VERDICT: FAIL');
+        final displayBody = rawEval
+            .replaceAll('VERDICT: PASS', isPass ? 'टेस्ट परिणाम: पास' : 'टेस्ट परिणाम: फेल')
+            .replaceAll('VERDICT: FAIL', 'टेस्ट परिणाम: फेल (दोबारा अभ्यास ज़रूरी)')
+            .trim();
+
+        setState(() {
+          if (isPass) {
+            _testAttempts = 0;
+            _awaitingTestInput = false;
+            _mode = 'solve';
+            _qIndexInPaper = 0;
+            if (_paperNo < _totalPapers) {
+              _paperNo += 1;
+            }
+            if (_subjIdx < _subjects.length - 1) {
+              _subjIdx += 1;
+            } else {
+              _subjIdx = 0;
+            }
+            _leftSec = _timerSec;
+          } else {
+            _testAttempts += 1;
+          }
+
+          _feed.add(
+            FeedItem(
+              role: 'assistant',
+              title: isPass
+                  ? 'टेस्ट पास • अगला पेपर $_paperNo/$_totalPapers खुला'
+                  : 'टेस्ट फेल • इसी टाइप का दोबारा प्रयास करें',
+              body: displayBody,
+              passed: isPass,
+            ),
+          );
+        });
+        await _saveState();
+
+        if (isPass) {
+          _startClock();
+          setState(() => _busy = false);
+          await _startPaperQuestion(resetClock: false);
+          return;
+        }
+        return;
+      }
+
+      // 3. सामान्य सवाल/डाउट का उत्तर
+      final generalPrompt = '''
+${_basePromptRules()}
+कोर्स: $_course
+पेपर: $_paperNo/$_totalPapers • विषय: $_currentSubject
+छात्र का प्रश्न/उत्तर: $t
+
+स्पष्ट, सही और छोटा उत्तर दो।
+''';
+      final ans = await _callGemini(generalPrompt, img: img);
+      setState(() {
+        _feed.add(
+          FeedItem(
             role: 'assistant',
-            title: passed ? 'टेस्ट पास • अगला चरण खुला' : 'दोबारा अभ्यास करें',
-            body: answer,
-            badge: _currentStageLabel,
-            isPass: passed,
+            title: 'स्पष्ट हल • $_currentSubject',
+            body: ans,
           ),
         );
       });
-
-      await _savePrefs();
+      await _saveState();
     } catch (e) {
-      _showError(e.toString());
+      _snack(e.toString());
     } finally {
-      setState(() {
-        _isBusy = false;
-        _statusText = '';
-      });
-      _scrollToBottom();
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = '';
+        });
+      }
+      _scrollEnd();
     }
   }
 
-  Future<void> _pickImage(ImageSource source) async {
-    final picked = await _picker.pickImage(source: source, imageQuality: 80);
-    if (picked != null) {
-      await _handleUserSubmit(_inputController.text, imageFile: File(picked.path));
-    }
+  Future<void> _pick(ImageSource src) async {
+    final f = await _picker.pickImage(source: src, imageQuality: 80);
+    if (f != null) await _handleInput(_msgCtrl.text, img: File(f.path));
   }
 
-  Future<void> _toggleVoice() async {
-    if (_isListening) {
+  Future<void> _voice() async {
+    if (_listening) {
       await _stt.stop();
-      setState(() => _isListening = false);
+      setState(() => _listening = false);
       return;
     }
-
-    final available = await _stt.initialize();
-    if (!available) {
-      _showError('माइक्रोफोन उपलब्ध नहीं है।');
+    if (!await _stt.initialize()) {
+      _snack('माइक्रोफोन उपलब्ध नहीं है।');
       return;
     }
-
-    setState(() => _isListening = true);
+    setState(() => _listening = true);
     await _stt.listen(
-      localeId: _language == 'English' ? 'en_IN' : 'hi_IN',
-      onResult: (res) {
-        if (res.recognizedWords.isNotEmpty) {
-          _inputController.text = res.recognizedWords;
-          _inputController.selection = TextSelection.fromPosition(
-            TextPosition(offset: _inputController.text.length),
+      localeId: _lang == 'English' ? 'en_IN' : 'hi_IN',
+      onResult: (r) {
+        if (r.recognizedWords.isNotEmpty) {
+          _msgCtrl.text = r.recognizedWords;
+          _msgCtrl.selection = TextSelection.fromPosition(
+            TextPosition(offset: _msgCtrl.text.length),
           );
         }
-        if (res.finalResult) {
-          setState(() => _isListening = false);
-        }
+        if (r.finalResult) setState(() => _listening = false);
       },
     );
   }
 
-  Future<void> _speak(String text) async {
-    await _tts.setSpeechRate(_speechRate);
-    await _tts.speak(text);
-  }
-
-  void _showError(String msg) {
+  void _snack(String m) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg)),
-    );
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
   }
 
-  void _scrollToBottom() {
+  void _scrollEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent + 140,
-          duration: const Duration(milliseconds: 250),
+      if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent + 140,
+          duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
       }
     });
   }
 
-  void _openSettingsDialog() {
+  void _openPlans() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('प्लान व सक्सेस प्लेज'),
+        content: const Text(
+          '• 50 डेली प्रैक्टिस पेपर + उसी टाइप के टेस्ट\n'
+          '• 10 दिन फ्री ट्रायल व किफायती डेली एक्सेस\n'
+          '• सक्सेस प्लेज: चयन/प्लेसमेंट पर ₹10,000 प्रतिबद्धता',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ठीक है')),
+        ],
+      ),
+    );
+  }
+
+  void _openSettings() {
     final keyCtrl = TextEditingController(text: _apiKey);
-    String tempCourse = _selectedCourse;
-    String tempLang = _language;
-    double tempRate = _speechRate;
-    int tempMinutes = (_subjectSecondsTotal ~/ 60).clamp(1, 180);
+    var c = _course;
+    var l = _lang;
+    var r = _rate;
+    var mins = (_timerSec ~/ 60).clamp(1, 180);
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
+        builder: (ctx, setLoc) => AlertDialog(
           title: const Text('कोर्स, टाइमर व सेटिंग्स'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
-                  value: tempCourse,
-                  decoration: const InputDecoration(labelText: 'कोर्स चुनें'),
-                  items: _courseSubjects.keys
-                      .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                      .toList(),
+                  value: c,
+                  decoration: const InputDecoration(labelText: 'कोर्स'),
+                  items: _courses.keys.map((k) => DropdownMenuItem(value: k, child: Text(k))).toList(),
                   onChanged: (v) {
-                    if (v != null) setLocal(() => tempCourse = v);
+                    if (v != null) setLoc(() => c = v);
                   },
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
-                  value: tempMinutes,
-                  decoration: const InputDecoration(labelText: 'प्रति विषय टाइमर (मिनट)'),
+                  value: mins,
+                  decoration: const InputDecoration(labelText: 'विषय टाइमर (मिनट)'),
                   items: const [
-                    DropdownMenuItem(value: 1, child: Text('1 मिनट (क्विक टेस्ट)')),
+                    DropdownMenuItem(value: 1, child: Text('1 मिनट')),
                     DropdownMenuItem(value: 5, child: Text('5 मिनट')),
                     DropdownMenuItem(value: 30, child: Text('30 मिनट')),
                     DropdownMenuItem(value: 60, child: Text('60 मिनट (1 घंटा)')),
                   ],
                   onChanged: (v) {
-                    if (v != null) setLocal(() => tempMinutes = v);
+                    if (v != null) setLoc(() => mins = v);
                   },
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
-                  value: tempLang,
+                  value: l,
                   decoration: const InputDecoration(labelText: 'भाषा'),
                   items: const [
                     DropdownMenuItem(value: 'हिन्दी', child: Text('हिन्दी')),
                     DropdownMenuItem(value: 'English', child: Text('English')),
                   ],
                   onChanged: (v) {
-                    if (v != null) setLocal(() => tempLang = v);
+                    if (v != null) setLoc(() => l = v);
                   },
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 TextField(
                   controller: keyCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Gemini API Key',
-                    hintText: 'AIza...',
-                  ),
+                  decoration: const InputDecoration(labelText: 'Gemini API Key'),
                 ),
-                const SizedBox(height: 12),
-                Text('आवाज़ की गति: ${tempRate.toStringAsFixed(2)}x'),
-                Slider(
-                  min: 0.25,
-                  max: 0.85,
-                  value: tempRate,
-                  onChanged: (v) => setLocal(() => tempRate = v),
-                ),
+                const SizedBox(height: 10),
+                Text('आवाज़ गति: ${r.toStringAsFixed(2)}x'),
+                Slider(min: 0.25, max: 0.85, value: r, onChanged: (v) => setLoc(() => r = v)),
               ],
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('रद्द करें'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('रद्द')),
             FilledButton(
               onPressed: () async {
-                final courseChanged = _selectedCourse != tempCourse;
+                final courseChanged = _course != c;
                 setState(() {
                   _apiKey = keyCtrl.text.trim();
-                  _selectedCourse = tempCourse;
-                  _language = tempLang;
-                  _speechRate = tempRate;
-                  _subjectSecondsTotal = tempMinutes * 60;
+                  _course = c;
+                  _lang = l;
+                  _rate = r;
+                  _timerSec = mins * 60;
+                  _leftSec = _timerSec;
                   if (courseChanged) {
-                    _currentSubjectIndex = 0;
-                    _finalTestMode = false;
-                    _currentSubjectTestPassed = false;
-                    _subjectAttempts = 0;
+                    _paperNo = 1;
+                    _qIndexInPaper = 0;
+                    _subjIdx = 0;
+                    _mode = 'solve';
+                    _testAttempts = 0;
+                    _awaitingUnderstandConfirm = false;
+                    _awaitingTestInput = false;
+                    _feed.clear();
                   }
-                  _remainingSeconds = _subjectSecondsTotal;
                 });
-                await _savePrefs();
-                await _initTts();
+                await _saveState();
+                await _tts.setLanguage(_lang == 'English' ? 'en-IN' : 'hi-IN');
+                await _tts.setSpeechRate(_rate);
                 if (ctx.mounted) Navigator.pop(ctx);
-                await _loadCourseLineByLine(autoStartTimer: true);
+                await _startPaperQuestion(resetClock: true);
               },
-              child: const Text('सेव व लोड करें'),
+              child: const Text('सेव व शुरू करें'),
             ),
           ],
         ),
@@ -769,43 +824,41 @@ ${_strictAccuracyRules()}
       appBar: AppBar(
         title: const Text('SamajhAaya'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.settings),
-            onPressed: _openSettingsDialog,
-            tooltip: 'सेटिंग्स',
-          ),
+          IconButton(icon: const Icon(Icons.workspace_premium), onPressed: _openPlans),
+          IconButton(icon: const Icon(Icons.settings), onPressed: _openSettings),
         ],
       ),
       body: Column(
         children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             color: Colors.indigo.shade50,
+            padding: const EdgeInsets.all(10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  _currentStageLabel,
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                ),
+                Text(_stageSummary, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                 const SizedBox(height: 6),
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
                       OutlinedButton.icon(
-                        onPressed: _isBusy ? null : () => _loadCourseLineByLine(autoStartTimer: false),
-                        icon: const Icon(Icons.format_list_numbered, size: 16),
-                        label: const Text('सवाल व हल (लाइन-बाय-लाइन)'),
+                        onPressed: _busy ? null : () => _handleInput('नहीं'),
+                        icon: const Icon(Icons.replay, size: 16),
+                        label: const Text('दोबारा समझाओ'),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: _busy ? null : () => _handleInput('हां'),
+                        icon: const Icon(Icons.check_circle_outline, size: 16),
+                        label: const Text('हां, अगला सवाल'),
                       ),
                       const SizedBox(width: 8),
                       FilledButton.icon(
-                        onPressed: _isBusy
-                            ? null
-                            : () => _startSubjectTest(isFinal: _finalTestMode),
+                        onPressed: _busy ? null : _startSameTypeTest,
                         icon: const Icon(Icons.quiz, size: 16),
-                        label: Text(_finalTestMode ? 'फाइनल टेस्ट' : 'विषय टेस्ट'),
+                        label: const Text('उसी टाइप का टेस्ट'),
                       ),
                     ],
                   ),
@@ -813,58 +866,43 @@ ${_strictAccuracyRules()}
               ],
             ),
           ),
-          if (_statusText.isNotEmpty) const LinearProgressIndicator(minHeight: 3),
+          if (_status.isNotEmpty) const LinearProgressIndicator(minHeight: 3),
           Expanded(
             child: ListView.builder(
-              controller: _scrollController,
+              controller: _scrollCtrl,
               padding: const EdgeInsets.all(12),
-              itemCount: _entries.length,
+              itemCount: _feed.length,
               itemBuilder: (ctx, i) {
-                final e = _entries[i];
-                final isUser = e.role == 'user';
+                final it = _feed[i];
+                final isUser = it.role == 'user';
                 return Card(
                   margin: const EdgeInsets.only(bottom: 10),
                   color: isUser
                       ? Colors.indigo.shade50
-                      : (e.isPass ? Colors.green.shade50 : Colors.white),
+                      : (it.passed ? Colors.green.shade50 : Colors.white),
                   child: Padding(
                     padding: const EdgeInsets.all(12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Expanded(
-                              child: Text(
-                                e.title,
-                                style: const TextStyle(fontWeight: FontWeight.bold),
-                              ),
+                              child: Text(it.title, style: const TextStyle(fontWeight: FontWeight.bold)),
                             ),
-                            if (!isUser && e.role == 'assistant')
+                            if (!isUser && it.role == 'assistant')
                               IconButton(
                                 icon: const Icon(Icons.volume_up, size: 20),
-                                onPressed: () => _speak(e.body),
+                                onPressed: () => _tts.speak(it.body),
                               ),
                           ],
                         ),
-                        if (e.badge != null) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            e.badge!,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.indigo.shade700,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
+                        if (it.imageFile != null) ...[
+                          const SizedBox(height: 6),
+                          Image.file(it.imageFile!, height: 140),
                         ],
-                        if (e.imageFile != null) ...[
-                          const SizedBox(height: 8),
-                          Image.file(e.imageFile!, height: 150),
-                        ],
-                        const SizedBox(height: 8),
-                        SelectableText(e.body),
+                        const SizedBox(height: 6),
+                        SelectableText(it.body),
                       ],
                     ),
                   ),
@@ -879,30 +917,30 @@ ${_strictAccuracyRules()}
                 children: [
                   IconButton(
                     icon: const Icon(Icons.image),
-                    onPressed: _isBusy ? null : () => _pickImage(ImageSource.gallery),
+                    onPressed: _busy ? null : () => _pick(ImageSource.gallery),
                   ),
                   IconButton(
                     icon: const Icon(Icons.camera_alt),
-                    onPressed: _isBusy ? null : () => _pickImage(ImageSource.camera),
+                    onPressed: _busy ? null : () => _pick(ImageSource.camera),
                   ),
                   Expanded(
                     child: TextField(
-                      controller: _inputController,
+                      controller: _msgCtrl,
                       decoration: const InputDecoration(
-                        hintText: 'टेस्ट उत्तर या सवाल लिखें...',
+                        hintText: 'हां / नहीं / टेस्ट उत्तर या सवाल लिखें...',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
-                      onSubmitted: (v) => _handleUserSubmit(v),
+                      onSubmitted: (v) => _handleInput(v),
                     ),
                   ),
                   IconButton(
-                    icon: Icon(_isListening ? Icons.mic : Icons.mic_none),
-                    onPressed: _isBusy ? null : _toggleVoice,
+                    icon: Icon(_listening ? Icons.mic : Icons.mic_none),
+                    onPressed: _busy ? null : _voice,
                   ),
                   IconButton(
                     icon: const Icon(Icons.send),
-                    onPressed: _isBusy ? null : () => _handleUserSubmit(_inputController.text),
+                    onPressed: _busy ? null : () => _handleInput(_msgCtrl.text),
                   ),
                 ],
               ),
