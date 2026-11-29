@@ -35,16 +35,17 @@ class GlobalCeoHomePage extends StatefulWidget {
 }
 
 class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
-  final TextEditingController _phoneCtrl = TextEditingController();
-  final TextEditingController _bizNameCtrl = TextEditingController();
-  final TextEditingController _saleCtrl = TextEditingController();
-  final TextEditingController _costCtrl = TextEditingController();
-  final TextEditingController _expenseCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _bizNameCtrl = TextEditingController();
+  final _saleCtrl = TextEditingController();
+  final _costCtrl = TextEditingController();
+  final _expenseCtrl = TextEditingController();
 
   bool _loading = true;
   bool _aiLoading = false;
 
   String _currency = '₹';
+  String _selectedModel = 'gemini-3.1-flash-lite-preview';
   String _geminiApiKey = '';
   String _aiAdviceText = '';
 
@@ -58,28 +59,52 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
 
   static const List<String> _currencies = ['₹', '\$', '€', 'AED'];
 
+  static const List<String> _geminiModels = [
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-3.7-flash',
+    'gemini-3-flash-preview',
+    'gemini-3.1-pro-preview',
+    'gemini-4-hydrogen',
+    'gemini-4-argon',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-3.8-flash-cyber',
+    'gemini-3.8-live',
+    'gemini-3.8-live-extended-thinking',
+    'gemini-3.8-flash-tts',
+    'gemini-3.8-flash-lite-tts',
+    'gemini-3.5-transcribe',
+    'gemini-omni-1.2-flash',
+  ];
+
   static const String _kApiKey = 'ceo_global_byok_key';
   static const String _kCurrency = 'ceo_global_currency';
+  static const String _kModel = 'ceo_global_selected_model';
   static const String _kActivePhone = 'ceo_global_active_phone';
   static const String _kLockedMap = 'ceo_global_locked_businesses_map';
 
   int get _netProfit => _totalSale - _totalCost - _totalExpense;
 
   String get _breakEvenSummary {
-    final int totalOutflow = _totalCost + _totalExpense;
+    final totalOutflow = _totalCost + _totalExpense;
     if (_totalSale <= 0) {
       return 'बिक्री (Sale) शून्य है — पहले बिक्री और लागत/खर्चे की एंट्री डालें।';
     }
     if (_netProfit >= 0) {
       return 'ब्रेक-ईवन पार हो चुका है — लागत व खर्च निकलने के बाद $_currency$_netProfit बचत में है।';
     }
-    final double variableRatio = (_totalCost / _totalSale).clamp(0.0, 0.95);
-    final double contributionMargin = 1.0 - variableRatio;
+    final variableRatio = (_totalCost / _totalSale).clamp(0.0, 0.95);
+    final contributionMargin = 1.0 - variableRatio;
     if (contributionMargin <= 0.05) {
       return 'माल की लागत (Cost) बिक्री के बहुत करीब है — मार्जिन सुधारने की ज़रूरत है।';
     }
-    final int neededSale = (totalOutflow / contributionMargin).ceil();
-    final int extraSaleNeeded = (neededSale - _totalSale).clamp(0, 1 << 30);
+    final neededSale = (totalOutflow / contributionMargin).ceil();
+    final extraSaleNeeded = (neededSale - _totalSale).clamp(0, 1000000000);
     return 'ब्रेक-ईवन के लिए कुल बिक्री लगभग $_currency$neededSale होनी चाहिए (अभी $_currency$extraSaleNeeded और बिक्री चाहिए)।';
   }
 
@@ -100,34 +125,40 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
   }
 
   String _normalizePhone(String raw) {
-    final String digits = raw.replaceAll(RegExp(r'\D'), '');
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
     if (digits.length > 10) {
       return digits.substring(digits.length - 10);
     }
     return digits;
   }
 
-  Map<String, dynamic> _readAllLockedMap(SharedPreferences prefs) {
-    final String? raw = prefs.getString(_kLockedMap);
-    if (raw == null || raw.trim().isEmpty) return <String, dynamic>{};
+  Map _readAllLockedMap(SharedPreferences prefs) {
+    final raw = prefs.getString(_kLockedMap);
+    if (raw == null || raw.trim().isEmpty) return {};
     try {
-      final dynamic decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) return decoded;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) return decoded;
     } catch (_) {}
-    return <String, dynamic>{};
+    return {};
   }
 
-  void _writeAllLockedMap(SharedPreferences prefs, Map<String, dynamic> map) async {
-    await prefs.setString(_kLockedMap, jsonEncode(map));
+  void _writeAllLockedMap(SharedPreferences prefs, Map dataMap) async {
+    await prefs.setString(_kLockedMap, jsonEncode(dataMap));
   }
 
   void _initFromSharedPrefs() async {
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    _geminiApiKey = prefs.getString(_kApiKey) ?? '';
-    final String savedCurr = prefs.getString(_kCurrency) ?? '₹';
-    _currency = _currencies.contains(savedCurr) ? savedCurr : '₹';
-    final String activePhone = _normalizePhone(prefs.getString(_kActivePhone) ?? '');
+    final prefs = await SharedPreferences.getInstance();
+    _geminiApiKey = (prefs.getString(_kApiKey) ?? '').trim();
 
+    final savedCurr = prefs.getString(_kCurrency) ?? '₹';
+    _currency = _currencies.contains(savedCurr) ? savedCurr : '₹';
+
+    final savedModel = prefs.getString(_kModel) ?? 'gemini-3.1-flash-lite-preview';
+    _selectedModel = _geminiModels.contains(savedModel)
+        ? savedModel
+        : 'gemini-3.1-flash-lite-preview';
+
+    final activePhone = _normalizePhone(prefs.getString(_kActivePhone) ?? '');
     if (activePhone.length == 10) {
       _phoneCtrl.text = activePhone;
       _checkOrLoadPhone(activePhone, silent: true);
@@ -140,34 +171,43 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
 
   void _setCurrency(String newCurr) async {
     if (!_currencies.contains(newCurr)) return;
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kCurrency, newCurr);
     if (mounted) {
       setState(() => _currency = newCurr);
     }
   }
 
+  void _setModel(String newModel) async {
+    if (!_geminiModels.contains(newModel)) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kModel, newModel);
+    if (mounted) {
+      setState(() => _selectedModel = newModel);
+    }
+  }
+
   void _checkOrLoadPhone(String rawPhone, {bool silent = false}) async {
-    final String phone = _normalizePhone(rawPhone);
+    final phone = _normalizePhone(rawPhone);
     if (phone.length != 10) {
       if (!silent) _snack('कृपया सही 10 अंकों का मोबाइल नंबर डालें।');
       return;
     }
 
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kActivePhone, phone);
-    final Map<String, dynamic> allMap = _readAllLockedMap(prefs);
+    final allMap = _readAllLockedMap(prefs);
 
-    final dynamic existingRaw = allMap[phone];
-    if (existingRaw is Map<String, dynamic>) {
+    final existingRaw = allMap[phone];
+    if (existingRaw is Map) {
       if (mounted) {
         setState(() {
           _lockedPhone = phone;
           _businessName = (existingRaw['businessName'] ?? '').toString();
-          _isLocked = (existingRaw['isLocked'] as bool?) ?? true;
-          _totalSale = (existingRaw['totalSale'] as num?)?.toInt() ?? 0;
-          _totalCost = (existingRaw['totalCost'] as num?)?.toInt() ?? 0;
-          _totalExpense = (existingRaw['totalExpense'] as num?)?.toInt() ?? 0;
+          _isLocked = (existingRaw['isLocked'] == true);
+          _totalSale = ((existingRaw['totalSale'] ?? 0) as num).toInt();
+          _totalCost = ((existingRaw['totalCost'] ?? 0) as num).toInt();
+          _totalExpense = ((existingRaw['totalExpense'] ?? 0) as num).toInt();
           _aiAdviceText = '';
         });
       }
@@ -193,8 +233,8 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
   }
 
   void _lockBusinessForPhone() async {
-    final String phone = _normalizePhone(_lockedPhone.isNotEmpty ? _lockedPhone : _phoneCtrl.text);
-    final String bizName = _bizNameCtrl.text.trim();
+    final phone = _normalizePhone(_lockedPhone.isNotEmpty ? _lockedPhone : _phoneCtrl.text);
+    final bizName = _bizNameCtrl.text.trim();
 
     if (phone.length != 10) {
       _snack('पहले 10 अंकों का मोबाइल नंबर डालें।');
@@ -205,27 +245,27 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
       return;
     }
 
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kActivePhone, phone);
-    final Map<String, dynamic> allMap = _readAllLockedMap(prefs);
+    final allMap = _readAllLockedMap(prefs);
 
-    final dynamic existingRaw = allMap[phone];
-    if (existingRaw is Map<String, dynamic>) {
+    final existingRaw = allMap[phone];
+    if (existingRaw is Map) {
       if (mounted) {
         setState(() {
           _lockedPhone = phone;
           _businessName = (existingRaw['businessName'] ?? bizName).toString();
           _isLocked = true;
-          _totalSale = (existingRaw['totalSale'] as num?)?.toInt() ?? 0;
-          _totalCost = (existingRaw['totalCost'] as num?)?.toInt() ?? 0;
-          _totalExpense = (existingRaw['totalExpense'] as num?)?.toInt() ?? 0;
+          _totalSale = ((existingRaw['totalSale'] ?? 0) as num).toInt();
+          _totalCost = ((existingRaw['totalCost'] ?? 0) as num).toInt();
+          _totalExpense = ((existingRaw['totalExpense'] ?? 0) as num).toInt();
         });
       }
       _snack('यह नंबर पहले से लॉक है, नया बिज़नेस नहीं जुड़ सकता।');
       return;
     }
 
-    final Map<String, dynamic> record = {
+    allMap[phone] = {
       'phone': phone,
       'businessName': bizName,
       'isLocked': true,
@@ -233,7 +273,6 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
       'totalCost': 0,
       'totalExpense': 0,
     };
-    allMap[phone] = record;
     _writeAllLockedMap(prefs, allMap);
 
     _bizNameCtrl.clear();
@@ -253,21 +292,21 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
   void _saveAccountingEntry() async {
     if (!_isLocked || _lockedPhone.length != 10) return;
 
-    final int sale = int.tryParse(_saleCtrl.text.trim()) ?? 0;
-    final int cost = int.tryParse(_costCtrl.text.trim()) ?? 0;
-    final int exp = int.tryParse(_expenseCtrl.text.trim()) ?? 0;
+    final sale = int.tryParse(_saleCtrl.text.trim()) ?? 0;
+    final cost = int.tryParse(_costCtrl.text.trim()) ?? 0;
+    final exp = int.tryParse(_expenseCtrl.text.trim()) ?? 0;
 
     if (sale == 0 && cost == 0 && exp == 0) {
       _snack('कम से कम एक राशि (सेल, लागत या खर्चा) डालें।');
       return;
     }
 
-    final int nextSale = _totalSale + sale;
-    final int nextCost = _totalCost + cost;
-    final int nextExp = _totalExpense + exp;
+    final nextSale = _totalSale + sale;
+    final nextCost = _totalCost + cost;
+    final nextExp = _totalExpense + exp;
 
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    final Map<String, dynamic> allMap = _readAllLockedMap(prefs);
+    final prefs = await SharedPreferences.getInstance();
+    final allMap = _readAllLockedMap(prefs);
     allMap[_lockedPhone] = {
       'phone': _lockedPhone,
       'businessName': _businessName,
@@ -292,7 +331,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
   }
 
   void _askAiAnalysis() async {
-    final String key = _geminiApiKey.trim();
+    final key = _geminiApiKey.trim();
     if (key.isEmpty) {
       _snack('ऊपर चाबी आइकन से अपनी Gemini API Key (BYOK) सेव करें।');
       return;
@@ -300,9 +339,9 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
 
     setState(() => _aiLoading = true);
 
-    final String statusLabel =
+    final statusLabel =
         _netProfit >= 0 ? 'प्रॉफिट (+$_currency$_netProfit)' : 'घाटा (-$_currency${_netProfit.abs()})';
-    final String prompt = '''
+    final prompt = '''
 आप एक ज़मीनी हक़ीक़त समझने वाले ग्लोबल बिज़नेस CEO सलाहकार हैं।
 बिज़नेस का नाम: $_businessName
 करेंसी: $_currency
@@ -320,55 +359,77 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
 कोई झूठा वादा न करें। किसी तरह का markdown (*, #, -, >) न लिखें, साफ़ सादे वाक्यों में लिखें।
 ''';
 
-    try {
-      final Uri uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-      );
-      final http.Response res = await http
-          .post(
-            uri,
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': key,
-            },
-            body: jsonEncode({
-              'contents': [
-                {
-                  'parts': [
-                    {'text': prompt}
-                  ]
-                }
-              ]
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
+    final tryOrder = [
+      _selectedModel,
+      for (final m in _geminiModels)
+        if (m != _selectedModel) m,
+    ];
 
-      if (res.statusCode == 200) {
-        final Map<String, dynamic> data = jsonDecode(res.body) as Map<String, dynamic>;
-        final candidates = data['candidates'];
-        String reply = '';
-        if (candidates is List && candidates.isNotEmpty) {
-          final firstCandidate = candidates.first;
-          if (firstCandidate is Map) {
-            final contentMap = firstCandidate['content'];
-            if (contentMap is Map) {
-              final parts = contentMap['parts'];
-              if (parts is List) {
-                reply = parts
-                    .map((p) => p is Map ? (p['text']?.toString() ?? '') : '')
-                    .join('\n')
-                    .trim();
+    var lastStatusCode = 0;
+
+    try {
+      for (final modelName in tryOrder) {
+        final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent',
+        );
+        final res = await http
+            .post(
+              uri,
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': key,
+              },
+              body: jsonEncode({
+                'contents': [
+                  {
+                    'parts': [
+                      {'text': prompt}
+                    ]
+                  }
+                ]
+              }),
+            )
+            .timeout(const Duration(seconds: 25));
+
+        lastStatusCode = res.statusCode;
+
+        if (res.statusCode == 200) {
+          final decoded = jsonDecode(res.body);
+          var reply = '';
+          if (decoded is Map) {
+            final candidates = decoded['candidates'];
+            if (candidates is List && candidates.isNotEmpty) {
+              final firstCandidate = candidates.first;
+              if (firstCandidate is Map) {
+                final contentMap = firstCandidate['content'];
+                if (contentMap is Map) {
+                  final parts = contentMap['parts'];
+                  if (parts is List) {
+                    reply = parts
+                        .map((p) => p is Map ? (p['text']?.toString() ?? '') : '')
+                        .join('\n')
+                        .trim();
+                  }
+                }
               }
             }
           }
+          if (reply.isNotEmpty && mounted) {
+            setState(() {
+              _selectedModel = modelName;
+              _aiAdviceText = reply;
+            });
+            return;
+          }
+        } else if (res.statusCode != 404) {
+          break;
         }
-        if (reply.isNotEmpty && mounted) {
-          setState(() => _aiAdviceText = reply);
-        } else {
-          _snack('AI से खाली जवाब मिला।');
-        }
+      }
+
+      if (lastStatusCode == 404) {
+        _snack('मॉडल या URL नहीं मिला (कोड 404)। ड्रॉपडाउन से दूसरा मॉडल चुनकर जांचें।');
       } else {
-        _snack('AI अनुरोध विफल रहा (कोड ${res.statusCode})।');
+        _snack('AI अनुरोध विफल रहा (कोड $lastStatusCode)।');
       }
     } catch (e) {
       _snack('AI त्रुटि: $e');
@@ -378,10 +439,10 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
   }
 
   void _openByokDialog() {
-    final TextEditingController keyCtrl = TextEditingController(text: _geminiApiKey);
-    showDialog<void>(
+    final keyCtrl = TextEditingController(text: _geminiApiKey);
+    showDialog(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         title: const Text('BYOK सेटिंग्स (Gemini API Key)'),
         content: TextField(
           controller: keyCtrl,
@@ -390,11 +451,11 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
             border: OutlineInputBorder(),
           ),
         ),
-        actions: <Widget>[
+        actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('रद्द करें')),
           FilledButton(
             onPressed: () async {
-              final SharedPreferences prefs = await SharedPreferences.getInstance();
+              final prefs = await SharedPreferences.getInstance();
               _geminiApiKey = keyCtrl.text.trim();
               await prefs.setString(_kApiKey, _geminiApiKey);
               if (ctx.mounted) Navigator.pop(ctx);
@@ -420,19 +481,19 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
       );
     }
 
-    final bool hasByok = _geminiApiKey.trim().isNotEmpty;
+    final hasByok = _geminiApiKey.trim().isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('CEO Business AI'),
-        actions: <Widget>[
+        actions: [
           DropdownButton<String>(
             value: _currency,
             underline: const SizedBox.shrink(),
             items: _currencies
-                .map((String c) => DropdownMenuItem<String>(value: c, child: Text(c)))
+                .map((c) => DropdownMenuItem(value: c, child: Text(c)))
                 .toList(),
-            onChanged: (String? v) {
+            onChanged: (v) {
               if (v != null) _setCurrency(v);
             },
           ),
@@ -444,27 +505,41 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
         ],
       ),
       body: Column(
-        children: <Widget>[
+        children: [
           if (_aiLoading) const LinearProgressIndicator(minHeight: 3),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.all(14),
-              children: <Widget>[
+              children: [
                 Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   child: Padding(
                     padding: const EdgeInsets.all(14),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
+                      children: [
                         const Text(
                           '1 मोबाइल नंबर = 1 लॉक बिज़नेस',
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Currency: $_currency • Storage: SharedPreferences • BYOK: ${hasByok ? "Set" : "Not Set"}',
+                          'Currency: $_currency • BYOK: ${hasByok ? "Set" : "Not Set"}',
                           style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                        ),
+                        const SizedBox(height: 10),
+                        DropdownButtonFormField<String>(
+                          value: _selectedModel,
+                          decoration: const InputDecoration(
+                            labelText: 'AI मॉडल चुनें (20 Models)',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: _geminiModels
+                              .map((m) => DropdownMenuItem(value: m, child: Text(m)))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) _setModel(v);
+                          },
                         ),
                         const SizedBox(height: 12),
                         TextField(
@@ -493,7 +568,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
                       padding: const EdgeInsets.all(14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
+                        children: [
                           Text(
                             'नंबर $_lockedPhone के लिए बिज़नेस लॉक करें',
                             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
@@ -520,7 +595,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
                       ),
                     ),
                   ),
-                if (_isLocked) ...<Widget>[
+                if (_isLocked) ...[
                   Card(
                     color: Colors.indigo.shade50,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -528,9 +603,9 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
                       padding: const EdgeInsets.all(14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
+                        children: [
                           Row(
-                            children: <Widget>[
+                            children: [
                               const Icon(Icons.lock, size: 18),
                               const SizedBox(width: 6),
                               Expanded(
@@ -543,6 +618,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
                           ),
                           const SizedBox(height: 4),
                           Text('लॉक नंबर: $_lockedPhone'),
+                          Text('मॉडल: $_selectedModel'),
                           const Divider(height: 20),
                           Text('कुल बिक्री (Sale): $_currency$_totalSale'),
                           Text('कुल माल लागत (Cost): $_currency$_totalCost'),
@@ -572,7 +648,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
                       ),
                     ),
                   ),
-                  if (_aiAdviceText.isNotEmpty) ...<Widget>[
+                  if (_aiAdviceText.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     Card(
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -580,7 +656,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
                         padding: const EdgeInsets.all(14),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
+                          children: [
                             const Text(
                               'AI बिज़नेस सलाहकार रिपोर्ट',
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -602,7 +678,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
                       padding: const EdgeInsets.all(14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
+                        children: [
                           const Text(
                             'बिज़नेस हिसाब जोड़ें',
                             style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
