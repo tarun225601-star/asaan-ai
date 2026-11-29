@@ -107,7 +107,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
     return digits;
   }
 
-  Future> _readAllLockedMap(SharedPreferences prefs) async {
+  Map<String, dynamic> _readAllLockedMap(SharedPreferences prefs) {
     final String? raw = prefs.getString(_kLockedMap);
     if (raw == null || raw.trim().isEmpty) return <String, dynamic>{};
     try {
@@ -117,11 +117,11 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
     return <String, dynamic>{};
   }
 
-  Future<void> _writeAllLockedMap(SharedPreferences prefs, Map<String, dynamic> map) async {
+  void _writeAllLockedMap(SharedPreferences prefs, Map<String, dynamic> map) async {
     await prefs.setString(_kLockedMap, jsonEncode(map));
   }
 
-  Future<void> _initFromSharedPrefs() async {
+  void _initFromSharedPrefs() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     _geminiApiKey = prefs.getString(_kApiKey) ?? '';
     final String savedCurr = prefs.getString(_kCurrency) ?? '₹';
@@ -130,7 +130,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
 
     if (activePhone.length == 10) {
       _phoneCtrl.text = activePhone;
-      await _checkOrLoadPhone(activePhone, silent: true);
+      _checkOrLoadPhone(activePhone, silent: true);
     }
 
     if (mounted) {
@@ -138,7 +138,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
     }
   }
 
-  Future<void> _setCurrency(String newCurr) async {
+  void _setCurrency(String newCurr) async {
     if (!_currencies.contains(newCurr)) return;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kCurrency, newCurr);
@@ -147,7 +147,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
     }
   }
 
-  Future<void> _checkOrLoadPhone(String rawPhone, {bool silent = false}) async {
+  void _checkOrLoadPhone(String rawPhone, {bool silent = false}) async {
     final String phone = _normalizePhone(rawPhone);
     if (phone.length != 10) {
       if (!silent) _snack('कृपया सही 10 अंकों का मोबाइल नंबर डालें।');
@@ -156,7 +156,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
 
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kActivePhone, phone);
-    final Map<String, dynamic> allMap = await _readAllLockedMap(prefs);
+    final Map<String, dynamic> allMap = _readAllLockedMap(prefs);
 
     final dynamic existingRaw = allMap[phone];
     if (existingRaw is Map<String, dynamic>) {
@@ -192,7 +192,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
     }
   }
 
-  Future<void> _lockBusinessForPhone() async {
+  void _lockBusinessForPhone() async {
     final String phone = _normalizePhone(_lockedPhone.isNotEmpty ? _lockedPhone : _phoneCtrl.text);
     final String bizName = _bizNameCtrl.text.trim();
 
@@ -207,7 +207,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
 
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kActivePhone, phone);
-    final Map<String, dynamic> allMap = await _readAllLockedMap(prefs);
+    final Map<String, dynamic> allMap = _readAllLockedMap(prefs);
 
     final dynamic existingRaw = allMap[phone];
     if (existingRaw is Map<String, dynamic>) {
@@ -225,7 +225,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
       return;
     }
 
-    final Map<String, dynamic> record = <String, dynamic>{
+    final Map<String, dynamic> record = {
       'phone': phone,
       'businessName': bizName,
       'isLocked': true,
@@ -234,7 +234,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
       'totalExpense': 0,
     };
     allMap[phone] = record;
-    await _writeAllLockedMap(prefs, allMap);
+    _writeAllLockedMap(prefs, allMap);
 
     _bizNameCtrl.clear();
     if (mounted) {
@@ -250,7 +250,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
     _snack('बिज़नेस "$_businessName" नंबर $phone पर लॉक हो गया।');
   }
 
-  Future<void> _saveAccountingEntry() async {
+  void _saveAccountingEntry() async {
     if (!_isLocked || _lockedPhone.length != 10) return;
 
     final int sale = int.tryParse(_saleCtrl.text.trim()) ?? 0;
@@ -267,8 +267,8 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
     final int nextExp = _totalExpense + exp;
 
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    final Map<String, dynamic> allMap = await _readAllLockedMap(prefs);
-    allMap[_lockedPhone] = <String, dynamic>{
+    final Map<String, dynamic> allMap = _readAllLockedMap(prefs);
+    allMap[_lockedPhone] = {
       'phone': _lockedPhone,
       'businessName': _businessName,
       'isLocked': true,
@@ -276,7 +276,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
       'totalCost': nextCost,
       'totalExpense': nextExp,
     };
-    await _writeAllLockedMap(prefs, allMap);
+    _writeAllLockedMap(prefs, allMap);
 
     _saleCtrl.clear();
     _costCtrl.clear();
@@ -291,7 +291,7 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
     _snack('हिसाब SharedPreferences में सेव हो गया।');
   }
 
-  Future<void> _askAiAnalysis() async {
+  void _askAiAnalysis() async {
     final String key = _geminiApiKey.trim();
     if (key.isEmpty) {
       _snack('ऊपर चाबी आइकन से अपनी Gemini API Key (BYOK) सेव करें।');
@@ -327,15 +327,15 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
       final http.Response res = await http
           .post(
             uri,
-            headers: <String, String>{
+            headers: {
               'Content-Type': 'application/json',
               'x-goog-api-key': key,
             },
-            body: jsonEncode(<String, dynamic>{
-              'contents': >[
-                <String, dynamic>{
-                  'parts': >[
-                    <String, dynamic>{'text': prompt}
+            body: jsonEncode({
+              'contents': [
+                {
+                  'parts': [
+                    {'text': prompt}
                   ]
                 }
               ]
@@ -345,18 +345,22 @@ class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
 
       if (res.statusCode == 200) {
         final Map<String, dynamic> data = jsonDecode(res.body) as Map<String, dynamic>;
-        final List<dynamic> candidates = data['candidates'] as List<dynamic>? ?? <dynamic>[];
+        final candidates = data['candidates'];
         String reply = '';
-        if (candidates.isNotEmpty) {
-          final Map<String, dynamic> firstCandidate =
-              candidates.first as Map<String, dynamic>? ?? <String, dynamic>{};
-          final Map<String, dynamic> contentMap =
-              firstCandidate['content'] as Map<String, dynamic>? ?? <String, dynamic>{};
-          final List<dynamic> parts = contentMap['parts'] as List<dynamic>? ?? <dynamic>[];
-          reply = parts
-              .map((dynamic p) => (p as Map<String, dynamic>?)?['text']?.toString() ?? '')
-              .join('\n')
-              .trim();
+        if (candidates is List && candidates.isNotEmpty) {
+          final firstCandidate = candidates.first;
+          if (firstCandidate is Map) {
+            final contentMap = firstCandidate['content'];
+            if (contentMap is Map) {
+              final parts = contentMap['parts'];
+              if (parts is List) {
+                reply = parts
+                    .map((p) => p is Map ? (p['text']?.toString() ?? '') : '')
+                    .join('\n')
+                    .trim();
+              }
+            }
+          }
         }
         if (reply.isNotEmpty && mounted) {
           setState(() => _aiAdviceText = reply);
