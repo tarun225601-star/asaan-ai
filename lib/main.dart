@@ -10,16 +10,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const RealMlKitPlaylistApp());
+  runApp(const OfflineAutoVaultApp());
 }
 
-class RealMlKitPlaylistApp extends StatelessWidget {
-  const RealMlKitPlaylistApp({super.key});
+class OfflineAutoVaultApp extends StatelessWidget {
+  const OfflineAutoVaultApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'असली ML Kit ऑफ़लाइन प्लेलिस्ट',
+      title: 'ऑफ़लाइन ML ऑटो लिस्ट',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         colorScheme: ColorScheme.fromSeed(
@@ -28,36 +28,36 @@ class RealMlKitPlaylistApp extends StatelessWidget {
         ),
         scaffoldBackgroundColor: const Color(0xFF0E0F1A),
       ),
-      home: const RealMlPlaylistHomeScreen(),
+      home: const AutoVaultHomeScreen(),
     );
   }
 }
 
-enum AutoMediaCategory {
-  documents('डॉक्यूमेंट्स', 'ML Text OCR से पहचाने गए कागज़/बिल/कार्ड'),
+enum AutoListType {
+  documents('डॉक्यूमेंट्स', 'ML OCR से पहचाने गए कागज़/बिल/कार्ड'),
   weddingPhotos('शादी के फ़ोटो', 'ML Pose / समारोह / शादी के फ़ोटो'),
   normalPhotos('साधारण फ़ोटो', 'ML Object / सामान्य तस्वीरें'),
   videos('वीडियो', 'चुने गए सभी वीडियो');
 
   final String title;
   final String subtitle;
-  const AutoMediaCategory(this.title, this.subtitle);
+  const AutoListType(this.title, this.subtitle);
 }
 
-class MediaVaultEntry {
+class VaultMediaItem {
   final String id;
   final String path;
   final bool isVideo;
-  AutoMediaCategory category;
-  String mlResultLabel;
+  AutoListType listType;
+  String mlTag;
   final int addedAtMs;
 
-  MediaVaultEntry({
+  VaultMediaItem({
     required this.id,
     required this.path,
     required this.isVideo,
-    required this.category,
-    required this.mlResultLabel,
+    required this.listType,
+    required this.mlTag,
     required this.addedAtMs,
   });
 
@@ -65,34 +65,29 @@ class MediaVaultEntry {
         'id': id,
         'path': path,
         'isVideo': isVideo,
-        'category': category.name,
-        'mlResultLabel': mlResultLabel,
+        'listType': listType.name,
+        'mlTag': mlTag,
         'addedAtMs': addedAtMs,
       };
 
-  factory MediaVaultEntry.fromMap(Map<String, dynamic> map) {
-    final cName =
-        map['category'] as String? ?? AutoMediaCategory.normalPhotos.name;
-    final matched = AutoMediaCategory.values.firstWhere(
-      (e) => e.name == cName,
-      orElse: () => AutoMediaCategory.normalPhotos,
+  factory VaultMediaItem.fromMap(Map<String, dynamic> map) {
+    final lName = map['listType'] as String? ?? AutoListType.normalPhotos.name;
+    final matched = AutoListType.values.firstWhere(
+      (e) => e.name == lName,
+      orElse: () => AutoListType.normalPhotos,
     );
-    return MediaVaultEntry(
+    return VaultMediaItem(
       id: map['id'] as String,
       path: map['path'] as String,
       isVideo: map['isVideo'] as bool? ?? false,
-      category: matched,
-      mlResultLabel: map['mlResultLabel'] as String? ?? 'ML Kit',
+      listType: matched,
+      mlTag: map['mlTag'] as String? ?? 'ML Kit',
       addedAtMs: map['addedAtMs'] as int? ?? 0,
     );
   }
 }
 
-/// तीनों असली ऑन-डिवाइस ML Kit मॉडल:
-/// 1. TextRecognizer (OCR)
-/// 2. ObjectDetector (Real ML Kit Object Detection)
-/// 3. PoseDetector (Real ML Kit Pose Detection)
-class RealOnDeviceMlEngine {
+class RealOfflineMlEngine {
   static final TextRecognizer _textRecognizer =
       TextRecognizer(script: TextRecognitionScript.latin);
 
@@ -111,7 +106,7 @@ class RealOnDeviceMlEngine {
     ),
   );
 
-  static bool isVideoFile(String path) {
+  static bool isVideoPath(String path) {
     final lower = path.toLowerCase();
     return lower.endsWith('.mp4') ||
         lower.endsWith('.mov') ||
@@ -121,48 +116,45 @@ class RealOnDeviceMlEngine {
         lower.endsWith('.webm');
   }
 
-  static Future> analyzeImage({
+  static Future> processPhoto({
     required String filePath,
-    required bool useTextOcr,
-    required bool useObjectDet,
-    required bool usePoseDet,
+    required bool ocrOn,
+    required bool objOn,
+    required bool poseOn,
   }) async {
     final inputImage = InputImage.fromFilePath(filePath);
     String extractedText = '';
-    String topObjectLabel = '';
-    int poseLandmarksCount = 0;
+    String objLabel = '';
+    int poseCount = 0;
 
-    // 1. असली ML Kit Text Recognition
-    if (useTextOcr) {
+    if (ocrOn) {
       try {
-        final recognized = await _textRecognizer.processImage(inputImage);
-        extractedText = recognized.text.trim();
+        final res = await _textRecognizer.processImage(inputImage);
+        extractedText = res.text.trim();
       } catch (_) {}
     }
 
-    // 2. असली ML Kit Object Detection
-    if (useObjectDet) {
+    if (objOn) {
       try {
-        final objects = await _objectDetector.processImage(inputImage);
-        for (final obj in objects) {
-          for (final label in obj.labels) {
-            if (label.text.isNotEmpty) {
-              topObjectLabel =
-                  '${label.text} (${(label.confidence * 100).toStringAsFixed(0)}%)';
+        final objs = await _objectDetector.processImage(inputImage);
+        for (final obj in objs) {
+          for (final lbl in obj.labels) {
+            if (lbl.text.isNotEmpty) {
+              objLabel =
+                  '${lbl.text} (${(lbl.confidence * 100).toStringAsFixed(0)}%)';
               break;
             }
           }
-          if (topObjectLabel.isNotEmpty) break;
+          if (objLabel.isNotEmpty) break;
         }
       } catch (_) {}
     }
 
-    // 3. असली ML Kit Pose Detection
-    if (usePoseDet) {
+    if (poseOn) {
       try {
         final poses = await _poseDetector.processImage(inputImage);
         if (poses.isNotEmpty) {
-          poseLandmarksCount = poses.first.landmarks.length;
+          poseCount = poses.first.landmarks.length;
         }
       } catch (_) {}
     }
@@ -170,7 +162,6 @@ class RealOnDeviceMlEngine {
     final lowerText = extractedText.toLowerCase();
     final lowerPath = filePath.toLowerCase();
 
-    // डॉक्यूमेंट पहचान (असली OCR टेक्स्ट से)
     final hasDocWords = lowerText.contains('pan') ||
         lowerText.contains('income tax') ||
         lowerText.contains('aadhaar') ||
@@ -189,93 +180,89 @@ class RealOnDeviceMlEngine {
 
     if (hasDocWords || extractedText.length >= 25) {
       return {
-        'category': AutoMediaCategory.documents,
-        'label': 'ML OCR • डॉक्यूमेंट',
+        'listType': AutoListType.documents,
+        'tag': 'ML OCR • डॉक्यूमेंट',
       };
     }
 
-    // शादी / समारोह पहचान (फ़ाइल संकेत + Pose detection)
     if (lowerPath.contains('wedding') ||
         lowerPath.contains('shaadi') ||
         lowerPath.contains('marriage') ||
         lowerPath.contains('dulhan') ||
         lowerPath.contains('baraat') ||
         lowerPath.contains('शादी')) {
-      final poseInfo = poseLandmarksCount > 0 ? ' (Pose: $poseLandmarksCount)' : '';
       return {
-        'category': AutoMediaCategory.weddingPhotos,
-        'label': 'ML Pose • शादी फ़ोटो$poseInfo',
+        'listType': AutoListType.weddingPhotos,
+        'tag': poseCount > 0 ? 'ML Pose ($poseCount) • शादी' : 'शादी फ़ोटो',
       };
     }
 
-    // Pose या Object डिटेक्शन से फ़ोटो लेबल
-    if (poseLandmarksCount >= 12) {
+    if (poseCount >= 12) {
       return {
-        'category': AutoMediaCategory.normalPhotos,
-        'label': 'ML Pose ($poseLandmarksCount pts)',
+        'listType': AutoListType.normalPhotos,
+        'tag': 'ML Pose ($poseCount pts)',
       };
     }
 
-    if (topObjectLabel.isNotEmpty) {
+    if (objLabel.isNotEmpty) {
       return {
-        'category': AutoMediaCategory.normalPhotos,
-        'label': 'ML Obj: $topObjectLabel',
+        'listType': AutoListType.normalPhotos,
+        'tag': 'ML Obj: $objLabel',
       };
     }
 
     return {
-      'category': AutoMediaCategory.normalPhotos,
-      'label': 'ML Kit • साधारण फ़ोटो',
+      'listType': AutoListType.normalPhotos,
+      'tag': 'ML Kit • साधारण फ़ोटो',
     };
   }
 
-  static Future<void> closeAll() async {
+  static Future<void> close() async {
     await _textRecognizer.close();
     await _objectDetector.close();
     await _poseDetector.close();
   }
 }
 
-class RealMlPlaylistHomeScreen extends StatefulWidget {
-  const RealMlPlaylistHomeScreen({super.key});
+class AutoVaultHomeScreen extends StatefulWidget {
+  const AutoVaultHomeScreen({super.key});
 
   @override
-  State<RealMlPlaylistHomeScreen> createState() =>
-      _RealMlPlaylistHomeScreenState();
+  State<AutoVaultHomeScreen> createState() => _AutoVaultHomeScreenState();
 }
 
-class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
-  static const String _itemsKey = 'real_mlkit_vault_items_v1';
-  static const String _ocrKey = 'real_ml_ocr_v1';
-  static const String _objKey = 'real_ml_obj_v1';
-  static const String _poseKey = 'real_ml_pose_v1';
+class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
+  static const String _itemsKey = 'compat_ml_vault_items_v1';
+  static const String _ocrKey = 'compat_ml_ocr_v1';
+  static const String _objKey = 'compat_ml_obj_v1';
+  static const String _poseKey = 'compat_ml_pose_v1';
 
   final ImagePicker _picker = ImagePicker();
 
   bool _ocrEnabled = true;
-  bool _objectEnabled = true;
+  bool _objEnabled = true;
   bool _poseEnabled = true;
 
-  List<MediaVaultEntry> _items = [];
+  List<VaultMediaItem> _items = [];
   bool _loading = true;
   bool _processing = false;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _loadData();
   }
 
   @override
   void dispose() {
-    RealOnDeviceMlEngine.closeAll();
+    RealOfflineMlEngine.close();
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _loadData() async {
     final prefs = await SharedPreferences.getInstance();
     _ocrEnabled = prefs.getBool(_ocrKey) ?? true;
-    _objectEnabled = prefs.getBool(_objKey) ?? true;
+    _objEnabled = prefs.getBool(_objKey) ?? true;
     _poseEnabled = prefs.getBool(_poseKey) ?? true;
 
     final raw = prefs.getString(_itemsKey);
@@ -283,7 +270,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
       try {
         final list = jsonDecode(raw) as List;
         _items = list
-            .map((e) => MediaVaultEntry.fromMap(Map<String, dynamic>.from(e as Map)))
+            .map((e) => VaultMediaItem.fromMap(Map<String, dynamic>.from(e as Map)))
             .toList();
       } catch (_) {
         _items = [];
@@ -292,10 +279,10 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
     if (mounted) setState(() => _loading = false);
   }
 
-  Future<void> _saveToggles() async {
+  Future<void> _saveSwitches() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_ocrKey, _ocrEnabled);
-    await prefs.setBool(_objKey, _objectEnabled);
+    await prefs.setBool(_objKey, _objEnabled);
     await prefs.setBool(_poseKey, _poseEnabled);
   }
 
@@ -307,42 +294,42 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
     );
   }
 
-  Future<void> _pickAndRunRealMl() async {
+  Future<void> _pickAndAutoSort() async {
     try {
       final picked = await _picker.pickMultipleMedia(imageQuality: 85);
       if (picked.isEmpty) return;
 
       setState(() => _processing = true);
       final now = DateTime.now().millisecondsSinceEpoch;
-      final List<MediaVaultEntry> added = [];
+      final List<VaultMediaItem> added = [];
 
       for (int i = 0; i < picked.length; i++) {
         final path = picked[i].path;
-        if (RealOnDeviceMlEngine.isVideoFile(path)) {
+        if (RealOfflineMlEngine.isVideoPath(path)) {
           added.add(
-            MediaVaultEntry(
+            VaultMediaItem(
               id: '${now}_$i',
               path: path,
               isVideo: true,
-              category: AutoMediaCategory.videos,
-              mlResultLabel: 'ऑटो • वीडियो',
+              listType: AutoListType.videos,
+              mlTag: 'ऑटो • वीडियो',
               addedAtMs: now,
             ),
           );
         } else {
-          final res = await RealOnDeviceMlEngine.analyzeImage(
+          final res = await RealOfflineMlEngine.processPhoto(
             filePath: path,
-            useTextOcr: _ocrEnabled,
-            useObjectDet: _objectEnabled,
-            usePoseDet: _poseEnabled,
+            ocrOn: _ocrEnabled,
+            objOn: _objEnabled,
+            poseOn: _poseEnabled,
           );
           added.add(
-            MediaVaultEntry(
+            VaultMediaItem(
               id: '${now}_$i',
               path: path,
               isVideo: false,
-              category: res['category'] as AutoMediaCategory,
-              mlResultLabel: res['label'] as String,
+              listType: res['listType'] as AutoListType,
+              mlTag: res['tag'] as String,
               addedAtMs: now,
             ),
           );
@@ -359,7 +346,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '${added.length} फ़ाइलें असली ML Kit मॉडल से प्रोसेस होकर लिस्ट में लग गईं!',
+            '${added.length} फ़ाइलें ML मॉडल से छंटकर लिस्ट में सेव हो गईं!',
           ),
         ),
       );
@@ -373,23 +360,23 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
     }
   }
 
-  List<MediaVaultEntry> _itemsFor(AutoMediaCategory cat) {
-    return _items.where((e) => e.category == cat).toList();
+  List<VaultMediaItem> _itemsFor(AutoListType type) {
+    return _items.where((item) => item.listType == type).toList();
   }
 
-  void _openCategory(AutoMediaCategory cat) {
+  void _openList(AutoListType type) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => RealMlCategoryScreen(
-          category: cat,
-          initialItems: _itemsFor(cat),
+        builder: (_) => VaultListDetailScreen(
+          listType: type,
+          initialItems: _itemsFor(type),
           onMove: (id, target) async {
             final idx = _items.indexWhere((e) => e.id == id);
             if (idx != -1) {
               setState(() {
-                _items[idx].category = target;
-                _items[idx].isVideo = target == AutoMediaCategory.videos;
+                _items[idx].listType = target;
+                _items[idx].isVideo = target == AutoListType.videos;
               });
               await _saveItems();
             }
@@ -403,15 +390,15 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
     ).then((_) => setState(() {}));
   }
 
-  IconData _iconFor(AutoMediaCategory cat) {
-    switch (cat) {
-      case AutoMediaCategory.documents:
+  IconData _iconFor(AutoListType type) {
+    switch (type) {
+      case AutoListType.documents:
         return Icons.description_outlined;
-      case AutoMediaCategory.weddingPhotos:
+      case AutoListType.weddingPhotos:
         return Icons.favorite_border;
-      case AutoMediaCategory.normalPhotos:
+      case AutoListType.normalPhotos:
         return Icons.photo_outlined;
-      case AutoMediaCategory.videos:
+      case AutoListType.videos:
         return Icons.videocam_outlined;
     }
   }
@@ -424,11 +411,11 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'असली ML Kit ऑटो लिस्ट',
+              'ऑफ़लाइन ML ऑटो लिस्ट',
               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
             ),
             Text(
-              '100% On-Device ML • Text + Object + Pose',
+              '100% ऑफ़लाइन • OCR + Object + Pose',
               style: TextStyle(fontSize: 12, color: Colors.purpleAccent),
             ),
           ],
@@ -443,7 +430,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
                   const SizedBox(height: 12),
                   Text(
                     _processing
-                        ? 'असली ML Kit मॉडल फ़ोटो पढ़ रहे हैं...'
+                        ? 'ML मॉडल फ़ोटो छांट रहे हैं...'
                         : 'लोड हो रहा है...',
                   ),
                 ],
@@ -453,7 +440,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
               padding: const EdgeInsets.fromLTRB(14, 14, 14, 96),
               children: [
                 const Text(
-                  '3 Real On-Device ML Kit Models',
+                  'Offline ML Models',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 14,
@@ -470,16 +457,16 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
                         value: _ocrEnabled,
                         onChanged: (v) async {
                           setState(() => _ocrEnabled = v);
-                          await _saveToggles();
+                          await _saveSwitches();
                         },
                       ),
                       const Divider(height: 1),
                       SwitchListTile(
                         title: const Text('ML Kit Object Detection'),
-                        value: _objectEnabled,
+                        value: _objEnabled,
                         onChanged: (v) async {
-                          setState(() => _objectEnabled = v);
-                          await _saveToggles();
+                          setState(() => _objEnabled = v);
+                          await _saveSwitches();
                         },
                       ),
                       const Divider(height: 1),
@@ -488,7 +475,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
                         value: _poseEnabled,
                         onChanged: (v) async {
                           setState(() => _poseEnabled = v);
-                          await _saveToggles();
+                          await _saveSwitches();
                         },
                       ),
                     ],
@@ -500,8 +487,8 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
                 const SizedBox(height: 10),
-                ...AutoMediaCategory.values.map((cat) {
-                  final list = _itemsFor(cat);
+                ...AutoListType.values.map((type) {
+                  final list = _itemsFor(type);
                   final first = list.isNotEmpty ? list.first : null;
 
                   return Card(
@@ -509,7 +496,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
                     margin: const EdgeInsets.only(bottom: 10),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
-                      onTap: () => _openCategory(cat),
+                      onTap: () => _openList(type),
                       child: Padding(
                         padding: const EdgeInsets.all(12),
                         child: Row(
@@ -525,12 +512,12 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
                                         File(first.path),
                                         fit: BoxFit.cover,
                                         errorBuilder: (_, __, ___) => Icon(
-                                          _iconFor(cat),
+                                          _iconFor(type),
                                           color: Colors.purpleAccent,
                                         ),
                                       )
                                     : Icon(
-                                        _iconFor(cat),
+                                        _iconFor(type),
                                         color: Colors.purpleAccent,
                                         size: 28,
                                       ),
@@ -542,7 +529,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    cat.title,
+                                    type.title,
                                     style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 15,
@@ -550,7 +537,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    cat.subtitle,
+                                    type.subtitle,
                                     style: TextStyle(
                                       color: Colors.grey.shade400,
                                       fontSize: 12,
@@ -580,7 +567,7 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
               ],
             ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _pickAndRunRealMl,
+        onPressed: _pickAndAutoSort,
         icon: const Icon(Icons.add_photo_alternate_outlined),
         label: const Text('फ़ोटो / वीडियो चुनें (ऑटो लिस्ट)'),
       ),
@@ -588,26 +575,26 @@ class _RealMlPlaylistHomeScreenState extends State<RealMlPlaylistHomeScreen> {
   }
 }
 
-class RealMlCategoryScreen extends StatefulWidget {
-  final AutoMediaCategory category;
-  final List<MediaVaultEntry> initialItems;
-  final Future<void> Function(String id, AutoMediaCategory target) onMove;
+class VaultListDetailScreen extends StatefulWidget {
+  final AutoListType listType;
+  final List<VaultMediaItem> initialItems;
+  final Future<void> Function(String id, AutoListType target) onMove;
   final Future<void> Function(String id) onDelete;
 
-  const RealMlCategoryScreen({
+  const VaultListDetailScreen({
     super.key,
-    required this.category,
+    required this.listType,
     required this.initialItems,
     required this.onMove,
     required this.onDelete,
   });
 
   @override
-  State<RealMlCategoryScreen> createState() => _RealMlCategoryScreenState();
+  State<VaultListDetailScreen> createState() => _VaultListDetailScreenState();
 }
 
-class _RealMlCategoryScreenState extends State<RealMlCategoryScreen> {
-  late List<MediaVaultEntry> _items;
+class _VaultListDetailScreenState extends State<VaultListDetailScreen> {
+  late List<VaultMediaItem> _items;
 
   @override
   void initState() {
@@ -623,7 +610,7 @@ class _RealMlCategoryScreenState extends State<RealMlCategoryScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.category.title)),
+      appBar: AppBar(title: Text(widget.listType.title)),
       body: _items.isEmpty
           ? const Center(child: Text('इस लिस्ट में अभी कोई फ़ाइल नहीं है।'))
           : GridView.builder(
@@ -690,7 +677,7 @@ class _RealMlCategoryScreenState extends State<RealMlCategoryScreen> {
                           vertical: 4,
                         ),
                         child: Text(
-                          item.mlResultLabel,
+                          item.mlTag,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -708,7 +695,7 @@ class _RealMlCategoryScreenState extends State<RealMlCategoryScreen> {
                             icon: const Icon(Icons.share, size: 20),
                             onPressed: () => _share(item.path),
                           ),
-                          PopupMenuButton<AutoMediaCategory>(
+                          PopupMenuButton<AutoListType>(
                             tooltip: 'लिस्ट बदलें',
                             icon: const Icon(
                               Icons.drive_file_move_outlined,
@@ -718,7 +705,7 @@ class _RealMlCategoryScreenState extends State<RealMlCategoryScreen> {
                               await widget.onMove(item.id, target);
                               setState(() => _items.removeAt(index));
                             },
-                            itemBuilder: (_) => AutoMediaCategory.values
+                            itemBuilder: (_) => AutoListType.values
                                 .map(
                                   (t) => PopupMenuItem(
                                     value: t,
