@@ -1,725 +1,1008 @@
 import 'dart:convert';
-
+import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const GlobalCeoBusinessApp());
+  runApp(const SmartVaultApp());
 }
 
-class GlobalCeoBusinessApp extends StatelessWidget {
-  const GlobalCeoBusinessApp({super.key});
+class SmartVaultApp extends StatelessWidget {
+  const SmartVaultApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'CEO Business AI',
+      title: 'Smart Doc & Photo Vault',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
         colorSchemeSeed: Colors.indigo,
-        scaffoldBackgroundColor: const Color(0xFFF5F6FA),
+        scaffoldBackgroundColor: const Color(0xFFF6F7FB),
       ),
-      home: const GlobalCeoHomePage(),
+      home: const VaultHomeScreen(),
     );
   }
 }
 
-class GlobalCeoHomePage extends StatefulWidget {
-  const GlobalCeoHomePage({super.key});
+enum DocCategory {
+  documents('ज़रूरी डॉक्यूमेंट्स', 'पैन, मार्कशीट, जन्मपत्री, ID'),
+  bills('बिल और रसीदें', 'दुकान बिल, बिजली/पानी, वारंटी'),
+  events('शादी और फ़ंक्शन', 'शादी-ब्याह, परिवार, यादें'),
+  others('अन्य काम के फ़ोटो', 'स्क्रीनशॉट, नोट्स, बाकी फ़ोटो');
 
-  @override
-  State<GlobalCeoHomePage> createState() => _GlobalCeoHomePageState();
+  final String title;
+  final String subtitle;
+  const DocCategory(this.title, this.subtitle);
 }
 
-class _GlobalCeoHomePageState extends State<GlobalCeoHomePage> {
-  final _phoneCtrl = TextEditingController();
-  final _bizNameCtrl = TextEditingController();
-  final _saleCtrl = TextEditingController();
-  final _costCtrl = TextEditingController();
-  final _expenseCtrl = TextEditingController();
+class SavedItem {
+  final String id;
+  final String imagePath;
+  DocCategory category;
+  String label;
+  String subType; // जैसे: पैन कार्ड, मार्कशीट, जन्मपत्री, बिल
+  bool isLocked;
+  final int createdAtMs;
 
-  bool _loading = true;
-  bool _aiLoading = false;
+  SavedItem({
+    required this.id,
+    required this.imagePath,
+    required this.category,
+    required this.label,
+    required this.subType,
+    this.isLocked = false,
+    required this.createdAtMs,
+  });
 
-  String _currency = '₹';
-  String _selectedModel = 'gemini-3.1-flash-lite-preview';
-  String _geminiApiKey = '';
-  String _aiAdviceText = '';
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'imagePath': imagePath,
+        'category': category.name,
+        'label': label,
+        'subType': subType,
+        'isLocked': isLocked,
+        'createdAtMs': createdAtMs,
+      };
 
-  String _lockedPhone = '';
-  String _businessName = '';
-  bool _isLocked = false;
-
-  int _totalSale = 0;
-  int _totalCost = 0;
-  int _totalExpense = 0;
-
-  static const List<String> _currencies = ['₹', '\$', '€', 'AED'];
-
-  static const List<String> _geminiModels = [
-    'gemini-3.1-flash-lite-preview',
-    'gemini-3.1-flash-lite',
-    'gemini-3.5-flash-lite',
-    'gemini-3.5-flash',
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
-    'gemini-3.7-flash',
-    'gemini-3-flash-preview',
-    'gemini-3.1-pro-preview',
-    'gemini-4-hydrogen',
-    'gemini-4-argon',
-    'gemini-4-neon',
-    'gemini-4-carbon',
-    'gemini-3.8-flash-cyber',
-    'gemini-3.8-live',
-    'gemini-3.8-live-extended-thinking',
-    'gemini-3.8-flash-tts',
-    'gemini-3.8-flash-lite-tts',
-    'gemini-3.5-transcribe',
-    'gemini-omni-1.2-flash',
-  ];
-
-  static const String _kApiKey = 'ceo_global_byok_key';
-  static const String _kCurrency = 'ceo_global_currency';
-  static const String _kModel = 'ceo_global_selected_model';
-  static const String _kActivePhone = 'ceo_global_active_phone';
-  static const String _kLockedMap = 'ceo_global_locked_businesses_map';
-
-  int get _netProfit => _totalSale - _totalCost - _totalExpense;
-
-  String get _breakEvenSummary {
-    final totalOutflow = _totalCost + _totalExpense;
-    if (_totalSale <= 0) {
-      return 'बिक्री (Sale) शून्य है — पहले बिक्री और लागत/खर्चे की एंट्री डालें।';
-    }
-    if (_netProfit >= 0) {
-      return 'ब्रेक-ईवन पार हो चुका है — लागत व खर्च निकलने के बाद $_currency$_netProfit बचत में है।';
-    }
-    final variableRatio = (_totalCost / _totalSale).clamp(0.0, 0.95);
-    final contributionMargin = 1.0 - variableRatio;
-    if (contributionMargin <= 0.05) {
-      return 'माल की लागत (Cost) बिक्री के बहुत करीब है — मार्जिन सुधारने की ज़रूरत है।';
-    }
-    final neededSale = (totalOutflow / contributionMargin).ceil();
-    final extraSaleNeeded = (neededSale - _totalSale).clamp(0, 1000000000);
-    return 'ब्रेक-ईवन के लिए कुल बिक्री लगभग $_currency$neededSale होनी चाहिए (अभी $_currency$extraSaleNeeded और बिक्री चाहिए)।';
+  factory SavedItem.fromMap(Map<String, dynamic> map) {
+    final catName = map['category'] as String? ?? DocCategory.others.name;
+    final matchedCat = DocCategory.values.firstWhere(
+      (e) => e.name == catName,
+      orElse: () => DocCategory.others,
+    );
+    return SavedItem(
+      id: map['id'] as String,
+      imagePath: map['imagePath'] as String,
+      category: matchedCat,
+      label: map['label'] as String? ?? 'बिना नाम',
+      subType: map['subType'] as String? ?? 'सामान्य',
+      isLocked: map['isLocked'] as bool? ?? false,
+      createdAtMs: map['createdAtMs'] as int? ?? 0,
+    );
   }
+}
+
+class SmartClassifier {
+  static Map<String, dynamic> guessFromHint(String hintText) {
+    final text = hintText.toLowerCase().trim();
+
+    if (text.contains('pan') || text.contains('पैन')) {
+      return {
+        'category': DocCategory.documents,
+        'subType': 'पैन कार्ड',
+        'label': hintText.trim().isEmpty ? 'पैन कार्ड' : hintText.trim(),
+      };
+    }
+    if (text.contains('aadhaar') ||
+        text.contains('aadhar') ||
+        text.contains('आधार')) {
+      return {
+        'category': DocCategory.documents,
+        'subType': 'ID कार्ड',
+        'label': hintText.trim().isEmpty ? 'पहचान पत्र (ID)' : hintText.trim(),
+      };
+    }
+    if (text.contains('marksheet') ||
+        text.contains('marks') ||
+        text.contains('मार्कशीट') ||
+        text.contains('रिजल्ट') ||
+        text.contains('certificate') ||
+        text.contains('सर्टिफिकेट')) {
+      return {
+        'category': DocCategory.documents,
+        'subType': 'मार्कशीट',
+        'label': hintText.trim().isEmpty ? 'मार्कशीट / सर्टिफिकेट' : hintText.trim(),
+      };
+    }
+    if (text.contains('janampatri') ||
+        text.contains('जन्मपत्री') ||
+        text.contains('kundli') ||
+        text.contains('कुंडली') ||
+        text.contains('birth') ||
+        text.contains('जन्म')) {
+      return {
+        'category': DocCategory.documents,
+        'subType': 'जन्मपत्री',
+        'label': hintText.trim().isEmpty ? 'जन्मपत्री' : hintText.trim(),
+      };
+    }
+    if (text.contains('bill') ||
+        text.contains('invoice') ||
+        text.contains('receipt') ||
+        text.contains('बिल') ||
+        text.contains('रसीद') ||
+        text.contains('पर्ची')) {
+      return {
+        'category': DocCategory.bills,
+        'subType': 'बिल / रसीद',
+        'label': hintText.trim().isEmpty ? 'बिल / रसीद' : hintText.trim(),
+      };
+    }
+    if (text.contains('shaadi') ||
+        text.contains('wedding') ||
+        text.contains('शादी') ||
+        text.contains('ब्याह') ||
+        text.contains('marriage') ||
+        text.contains('फंक्शन') ||
+        text.contains('party')) {
+      return {
+        'category': DocCategory.events,
+        'subType': 'शादी / इवेंट',
+        'label': hintText.trim().isEmpty ? 'शादी / फ़ंक्शन फ़ोटो' : hintText.trim(),
+      };
+    }
+
+    return {
+      'category': DocCategory.others,
+      'subType': 'अन्य',
+      'label': hintText.trim().isEmpty ? 'सेव किया गया फ़ोटो' : hintText.trim(),
+    };
+  }
+}
+
+class VaultHomeScreen extends StatefulWidget {
+  const VaultHomeScreen({super.key});
+
+  @override
+  State<VaultHomeScreen> createState() => _VaultHomeScreenState();
+}
+
+class _VaultHomeScreenState extends State<VaultHomeScreen> {
+  static const String _storageKey = 'zero_server_vault_items_v1';
+  final ImagePicker _picker = ImagePicker();
+  final TextEditingController _searchController = TextEditingController();
+
+  List<SavedItem> _items = [];
+  bool _isLoading = true;
+  String _searchQuery = '';
 
   @override
   void initState() {
     super.initState();
-    _initFromSharedPrefs();
+    _loadItems();
   }
 
   @override
   void dispose() {
-    _phoneCtrl.dispose();
-    _bizNameCtrl.dispose();
-    _saleCtrl.dispose();
-    _costCtrl.dispose();
-    _expenseCtrl.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
-  String _normalizePhone(String raw) {
-    final digits = raw.replaceAll(RegExp(r'\D'), '');
-    if (digits.length > 10) {
-      return digits.substring(digits.length - 10);
+  Future<void> _loadItems() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_storageKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final List decoded = jsonDecode(raw) as List;
+        _items = decoded
+            .map((e) => SavedItem.fromMap(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      } catch (_) {
+        _items = [];
+      }
     }
-    return digits;
+    if (mounted) {
+      setState(() => _isLoading = false);
+    }
   }
 
-  Map _readAllLockedMap(SharedPreferences prefs) {
-    final raw = prefs.getString(_kLockedMap);
-    if (raw == null || raw.trim().isEmpty) return {};
+  Future<void> _saveItems() async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(_items.map((e) => e.toMap()).toList());
+    await prefs.setString(_storageKey, encoded);
+  }
+
+  Future<void> _pickAndAddPhoto({
+    required ImageSource source,
+    DocCategory? presetCategory,
+  }) async {
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) return decoded;
-    } catch (_) {}
-    return {};
-  }
+      if (source == ImageSource.gallery) {
+        final List<XFile> pickedFiles = await _picker.pickMultiImage(imageQuality: 85);
+        if (pickedFiles.isEmpty) return;
 
-  void _writeAllLockedMap(SharedPreferences prefs, Map dataMap) async {
-    await prefs.setString(_kLockedMap, jsonEncode(dataMap));
-  }
-
-  void _initFromSharedPrefs() async {
-    final prefs = await SharedPreferences.getInstance();
-    _geminiApiKey = (prefs.getString(_kApiKey) ?? '').trim();
-
-    final savedCurr = prefs.getString(_kCurrency) ?? '₹';
-    _currency = _currencies.contains(savedCurr) ? savedCurr : '₹';
-
-    final savedModel = prefs.getString(_kModel) ?? 'gemini-3.1-flash-lite-preview';
-    _selectedModel = _geminiModels.contains(savedModel)
-        ? savedModel
-        : 'gemini-3.1-flash-lite-preview';
-
-    final activePhone = _normalizePhone(prefs.getString(_kActivePhone) ?? '');
-    if (activePhone.length == 10) {
-      _phoneCtrl.text = activePhone;
-      _checkOrLoadPhone(activePhone, silent: true);
-    }
-
-    if (mounted) {
-      setState(() => _loading = false);
-    }
-  }
-
-  void _setCurrency(String newCurr) async {
-    if (!_currencies.contains(newCurr)) return;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kCurrency, newCurr);
-    if (mounted) {
-      setState(() => _currency = newCurr);
-    }
-  }
-
-  void _setModel(String newModel) async {
-    if (!_geminiModels.contains(newModel)) return;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kModel, newModel);
-    if (mounted) {
-      setState(() => _selectedModel = newModel);
-    }
-  }
-
-  void _checkOrLoadPhone(String rawPhone, {bool silent = false}) async {
-    final phone = _normalizePhone(rawPhone);
-    if (phone.length != 10) {
-      if (!silent) _snack('कृपया सही 10 अंकों का मोबाइल नंबर डालें।');
-      return;
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kActivePhone, phone);
-    final allMap = _readAllLockedMap(prefs);
-
-    final existingRaw = allMap[phone];
-    if (existingRaw is Map) {
-      if (mounted) {
-        setState(() {
-          _lockedPhone = phone;
-          _businessName = (existingRaw['businessName'] ?? '').toString();
-          _isLocked = (existingRaw['isLocked'] == true);
-          _totalSale = ((existingRaw['totalSale'] ?? 0) as num).toInt();
-          _totalCost = ((existingRaw['totalCost'] ?? 0) as num).toInt();
-          _totalExpense = ((existingRaw['totalExpense'] ?? 0) as num).toInt();
-          _aiAdviceText = '';
-        });
-      }
-      if (!silent) {
-        _snack('इस नंबर पर पहले से लॉक बिज़नेस मौजूद है। वही लोड किया गया।');
-      }
-    } else {
-      if (mounted) {
-        setState(() {
-          _lockedPhone = phone;
-          _businessName = '';
-          _isLocked = false;
-          _totalSale = 0;
-          _totalCost = 0;
-          _totalExpense = 0;
-          _aiAdviceText = '';
-        });
-      }
-      if (!silent) {
-        _snack('नया नंबर मिला। बिज़नेस का नाम डालकर इसे लॉक करें।');
-      }
-    }
-  }
-
-  void _lockBusinessForPhone() async {
-    final phone = _normalizePhone(_lockedPhone.isNotEmpty ? _lockedPhone : _phoneCtrl.text);
-    final bizName = _bizNameCtrl.text.trim();
-
-    if (phone.length != 10) {
-      _snack('पहले 10 अंकों का मोबाइल नंबर डालें।');
-      return;
-    }
-    if (bizName.isEmpty) {
-      _snack('कृपया बिज़नेस का नाम लिखें।');
-      return;
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kActivePhone, phone);
-    final allMap = _readAllLockedMap(prefs);
-
-    final existingRaw = allMap[phone];
-    if (existingRaw is Map) {
-      if (mounted) {
-        setState(() {
-          _lockedPhone = phone;
-          _businessName = (existingRaw['businessName'] ?? bizName).toString();
-          _isLocked = true;
-          _totalSale = ((existingRaw['totalSale'] ?? 0) as num).toInt();
-          _totalCost = ((existingRaw['totalCost'] ?? 0) as num).toInt();
-          _totalExpense = ((existingRaw['totalExpense'] ?? 0) as num).toInt();
-        });
-      }
-      _snack('यह नंबर पहले से लॉक है, नया बिज़नेस नहीं जुड़ सकता।');
-      return;
-    }
-
-    allMap[phone] = {
-      'phone': phone,
-      'businessName': bizName,
-      'isLocked': true,
-      'totalSale': 0,
-      'totalCost': 0,
-      'totalExpense': 0,
-    };
-    _writeAllLockedMap(prefs, allMap);
-
-    _bizNameCtrl.clear();
-    if (mounted) {
-      setState(() {
-        _lockedPhone = phone;
-        _businessName = bizName;
-        _isLocked = true;
-        _totalSale = 0;
-        _totalCost = 0;
-        _totalExpense = 0;
-      });
-    }
-    _snack('बिज़नेस "$_businessName" नंबर $phone पर लॉक हो गया।');
-  }
-
-  void _saveAccountingEntry() async {
-    if (!_isLocked || _lockedPhone.length != 10) return;
-
-    final sale = int.tryParse(_saleCtrl.text.trim()) ?? 0;
-    final cost = int.tryParse(_costCtrl.text.trim()) ?? 0;
-    final exp = int.tryParse(_expenseCtrl.text.trim()) ?? 0;
-
-    if (sale == 0 && cost == 0 && exp == 0) {
-      _snack('कम से कम एक राशि (सेल, लागत या खर्चा) डालें।');
-      return;
-    }
-
-    final nextSale = _totalSale + sale;
-    final nextCost = _totalCost + cost;
-    final nextExp = _totalExpense + exp;
-
-    final prefs = await SharedPreferences.getInstance();
-    final allMap = _readAllLockedMap(prefs);
-    allMap[_lockedPhone] = {
-      'phone': _lockedPhone,
-      'businessName': _businessName,
-      'isLocked': true,
-      'totalSale': nextSale,
-      'totalCost': nextCost,
-      'totalExpense': nextExp,
-    };
-    _writeAllLockedMap(prefs, allMap);
-
-    _saleCtrl.clear();
-    _costCtrl.clear();
-    _expenseCtrl.clear();
-    if (mounted) {
-      setState(() {
-        _totalSale = nextSale;
-        _totalCost = nextCost;
-        _totalExpense = nextExp;
-      });
-    }
-    _snack('हिसाब SharedPreferences में सेव हो गया।');
-  }
-
-  void _askAiAnalysis() async {
-    final key = _geminiApiKey.trim();
-    if (key.isEmpty) {
-      _snack('ऊपर चाबी आइकन से अपनी Gemini API Key (BYOK) सेव करें।');
-      return;
-    }
-
-    setState(() => _aiLoading = true);
-
-    final statusLabel =
-        _netProfit >= 0 ? 'प्रॉफिट (+$_currency$_netProfit)' : 'घाटा (-$_currency${_netProfit.abs()})';
-    final prompt = '''
-आप एक ज़मीनी हक़ीक़त समझने वाले ग्लोबल बिज़नेस CEO सलाहकार हैं।
-बिज़नेस का नाम: $_businessName
-करेंसी: $_currency
-कुल बिक्री (Sale): $_currency$_totalSale
-कुल माल लागत (Cost): $_currency$_totalCost
-कुल अन्य खर्चा (Expense): $_currency$_totalExpense
-असली स्थिति: $statusLabel
-ब्रेक-ईवन स्थिति: $_breakEvenSummary
-
-बिज़नेस मालिक को सरल हिंदी में समझाएं:
-1. अभी बिज़नेस की ज़मीनी हक़ीक़त और ब्रेक-ईवन स्थिति क्या है।
-2. मुनाफ़ा कहाँ घट सकता है या पैसा कहाँ अटक सकता है।
-3. प्रॉफिट सुधारने के लिए अगले 3 ठोस कदम क्या होने चाहिए।
-
-कोई झूठा वादा न करें। किसी तरह का markdown (*, #, -, >) न लिखें, साफ़ सादे वाक्यों में लिखें।
-''';
-
-    final tryOrder = [
-      _selectedModel,
-      for (final m in _geminiModels)
-        if (m != _selectedModel) m,
-    ];
-
-    var lastStatusCode = 0;
-
-    try {
-      for (final modelName in tryOrder) {
-        final uri = Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent',
-        );
-        final res = await http
-            .post(
-              uri,
-              headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': key,
-              },
-              body: jsonEncode({
-                'contents': [
-                  {
-                    'parts': [
-                      {'text': prompt}
-                    ]
-                  }
-                ]
-              }),
-            )
-            .timeout(const Duration(seconds: 25));
-
-        lastStatusCode = res.statusCode;
-
-        if (res.statusCode == 200) {
-          final decoded = jsonDecode(res.body);
-          var reply = '';
-          if (decoded is Map) {
-            final candidates = decoded['candidates'];
-            if (candidates is List && candidates.isNotEmpty) {
-              final firstCandidate = candidates.first;
-              if (firstCandidate is Map) {
-                final contentMap = firstCandidate['content'];
-                if (contentMap is Map) {
-                  final parts = contentMap['parts'];
-                  if (parts is List) {
-                    reply = parts
-                        .map((p) => p is Map ? (p['text']?.toString() ?? '') : '')
-                        .join('\n')
-                        .trim();
-                  }
-                }
-              }
-            }
-          }
-          if (reply.isNotEmpty && mounted) {
-            setState(() {
-              _selectedModel = modelName;
-              _aiAdviceText = reply;
-            });
-            return;
-          }
-        } else if (res.statusCode != 404) {
-          break;
+        for (final file in pickedFiles) {
+          if (!mounted) return;
+          await _openTagDialogForPath(
+            path: file.path,
+            presetCategory: presetCategory,
+          );
         }
-      }
-
-      if (lastStatusCode == 404) {
-        _snack('मॉडल या URL नहीं मिला (कोड 404)। ड्रॉपडाउन से दूसरा मॉडल चुनकर जांचें।');
       } else {
-        _snack('AI अनुरोध विफल रहा (कोड $lastStatusCode)।');
+        final XFile? photo = await _picker.pickImage(
+          source: ImageSource.camera,
+          imageQuality: 85,
+        );
+        if (photo == null || !mounted) return;
+        await _openTagDialogForPath(
+          path: photo.path,
+          presetCategory: presetCategory,
+        );
       }
     } catch (e) {
-      _snack('AI त्रुटि: $e');
-    } finally {
-      if (mounted) setState(() => _aiLoading = false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('फ़ोटो चुनने में दिक्कत आई: $e')),
+      );
     }
   }
 
-  void _openByokDialog() {
-    final keyCtrl = TextEditingController(text: _geminiApiKey);
-    showDialog(
+  Future<void> _openTagDialogForPath({
+    required String path,
+    DocCategory? presetCategory,
+  }) async {
+    final hintController = TextEditingController();
+    DocCategory selectedCategory = presetCategory ?? DocCategory.documents;
+    String selectedSubType = _defaultSubTypeForCategory(selectedCategory);
+    bool isLocked = selectedCategory == DocCategory.documents;
+
+    final saved = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('BYOK सेटिंग्स (Gemini API Key)'),
-        content: TextField(
-          controller: keyCtrl,
-          decoration: const InputDecoration(
-            labelText: 'Gemini API Key',
-            border: OutlineInputBorder(),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: const Text('फ़ोटो की कैटेगरी और नाम तय करें'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.file(
+                        File(path),
+                        height: 140,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Container(
+                          height: 120,
+                          color: Colors.grey.shade200,
+                          alignment: Alignment.center,
+                          child: const Text('प्रीव्यू उपलब्ध नहीं'),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: hintController,
+                      decoration: const InputDecoration(
+                        labelText: 'नाम / कीवर्ड (जैसे: पैन, मार्कशीट, जन्मपत्री, बिल)',
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (val) {
+                        final guessed = SmartClassifier.guessFromHint(val);
+                        setDialogState(() {
+                          selectedCategory = guessed['category'] as DocCategory;
+                          selectedSubType = guessed['subType'] as String;
+                          isLocked = selectedCategory == DocCategory.documents;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<DocCategory>(
+                      value: selectedCategory,
+                      decoration: const InputDecoration(
+                        labelText: 'कैटेगरी चुनें',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: DocCategory.values
+                          .map(
+                            (cat) => DropdownMenuItem(
+                              value: cat,
+                              child: Text(cat.title),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDialogState(() {
+                            selectedCategory = val;
+                            selectedSubType = _defaultSubTypeForCategory(val);
+                          });
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      value: selectedSubType,
+                      decoration: const InputDecoration(
+                        labelText: 'प्रकार (1-क्लिक फ़िल्टर के लिए)',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        'पैन कार्ड',
+                        'ID कार्ड',
+                        'मार्कशीट',
+                        'जन्मपत्री',
+                        'बिल / रसीद',
+                        'शादी / इवेंट',
+                        'अन्य',
+                      ]
+                          .map(
+                            (t) => DropdownMenuItem(
+                              value: t,
+                              child: Text(t),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDialogState(() => selectedSubType = val);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('प्राइवेट लॉक मार्क करें'),
+                      value: isLocked,
+                      onChanged: (v) => setDialogState(() => isLocked = v),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('रद्द करें'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('सेव करें'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (saved == true) {
+      final typedName = hintController.text.trim();
+      final finalLabel = typedName.isEmpty ? selectedSubType : typedName;
+      final newItem = SavedItem(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        imagePath: path,
+        category: selectedCategory,
+        label: finalLabel,
+        subType: selectedSubType,
+        isLocked: isLocked,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      setState(() {
+        _items.insert(0, newItem);
+      });
+      await _saveItems();
+    }
+    hintController.dispose();
+  }
+
+  String _defaultSubTypeForCategory(DocCategory cat) {
+    switch (cat) {
+      case DocCategory.documents:
+        return 'ID कार्ड';
+      case DocCategory.bills:
+        return 'बिल / रसीद';
+      case DocCategory.events:
+        return 'शादी / इवेंट';
+      case DocCategory.others:
+        return 'अन्य';
+    }
+  }
+
+  int _countForCategory(DocCategory cat) =>
+      _items.where((item) => item.category == cat).length;
+
+  List<SavedItem> get _searchResults {
+    if (_searchQuery.trim().isEmpty) return [];
+    final q = _searchQuery.toLowerCase().trim();
+    return _items.where((item) {
+      return item.label.toLowerCase().contains(q) ||
+          item.subType.toLowerCase().contains(q) ||
+          item.category.title.toLowerCase().contains(q);
+    }).toList();
+  }
+
+  void _openCategoryScreen(DocCategory category) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CategoryItemsScreen(
+          category: category,
+          items: _items.where((e) => e.category == category).toList(),
+          onAddPhoto: () => _pickAndAddPhoto(
+            source: ImageSource.gallery,
+            presetCategory: category,
           ),
+          onUpdateItem: (updated) async {
+            final idx = _items.indexWhere((e) => e.id == updated.id);
+            if (idx != -1) {
+              setState(() => _items[idx] = updated);
+              await _saveItems();
+            }
+          },
+          onDeleteItem: (id) async {
+            setState(() => _items.removeWhere((e) => e.id == id));
+            await _saveItems();
+          },
+        ),
+      ),
+    ).then((_) => setState(() {}));
+  }
+
+  void _openViewer(SavedItem item) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ItemViewerScreen(
+          item: item,
+          onUpdate: (updated) async {
+            final idx = _items.indexWhere((e) => e.id == updated.id);
+            if (idx != -1) {
+              setState(() => _items[idx] = updated);
+              await _saveItems();
+            }
+          },
+          onDelete: (id) async {
+            setState(() => _items.removeWhere((e) => e.id == id));
+            await _saveItems();
+          },
+        ),
+      ),
+    ).then((_) => setState(() {}));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'स्मार्ट डॉक्यूमेंट और फ़ोटो वॉल्ट',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            ),
+            Text(
+              '100% ऑफ़लाइन • ज़ीरो सर्वर खर्च',
+              style: TextStyle(fontSize: 12, color: Colors.green),
+            ),
+          ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('रद्द करें')),
+          IconButton(
+            tooltip: 'कैमरा से जोड़ें',
+            icon: const Icon(Icons.camera_alt_outlined),
+            onPressed: () => _pickAndAddPhoto(source: ImageSource.camera),
+          ),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.all(14),
+              children: [
+                TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: 'सर्च करें: पैन, मार्कशीट, जन्मपत्री, बिल, शादी...',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _searchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                          )
+                        : null,
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                  onChanged: (val) => setState(() => _searchQuery = val),
+                ),
+                const SizedBox(height: 14),
+                if (_searchQuery.trim().isNotEmpty) ...[
+                  Text(
+                    'सर्च नतीजे (${_searchResults.length})',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_searchResults.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text('इस नाम या कीवर्ड से कोई फ़ोटो/डॉक्यूमेंट नहीं मिला।'),
+                      ),
+                    )
+                  else
+                    ..._searchResults.map(
+                      (item) => Card(
+                        child: ListTile(
+                          leading: const Icon(Icons.insert_drive_file_outlined),
+                          title: Text(item.label),
+                          subtitle: Text('${item.category.title} • ${item.subType}'),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => _openViewer(item),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 16),
+                ],
+                const Text(
+                  'एक क्लिक में कैटेगरी खोलें',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+                const SizedBox(height: 10),
+                ...DocCategory.values.map((cat) {
+                  final count = _countForCategory(cat);
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Material(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _openCategoryScreen(cat),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Row(
+                            children: [
+                              CircleAvatar(
+                                backgroundColor: Colors.indigo.shade50,
+                                child: Icon(
+                                  _iconForCategory(cat),
+                                  color: Colors.indigo,
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      cat.title,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      cat.subtitle,
+                                      style: TextStyle(
+                                        color: Colors.grey.shade600,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.indigo.shade50,
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Text(
+                                  '$count',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.indigo,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+                const SizedBox(height: 8),
+                const Text(
+                  'हाल ही में जोड़े गए',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+                const SizedBox(height: 8),
+                if (_items.isEmpty)
+                  const Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(18),
+                      child: Text(
+                        'अभी कोई आइटम सेव नहीं है। नीचे "+ फ़ोटो जोड़ें" दबाकर पैन कार्ड, मार्कशीट, जन्मपत्री या बिल जोड़ें।',
+                      ),
+                    ),
+                  )
+                else
+                  ..._items.take(5).map(
+                        (item) => Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            leading: ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: Image.file(
+                                File(item.imagePath),
+                                width: 48,
+                                height: 48,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => const Icon(Icons.image),
+                              ),
+                            ),
+                            title: Text(item.label),
+                            subtitle: Text('${item.subType} • ${item.category.title}'),
+                            trailing: item.isLocked
+                                ? const Icon(Icons.lock_outline, size: 18)
+                                : const Icon(Icons.chevron_right),
+                            onTap: () => _openViewer(item),
+                          ),
+                        ),
+                      ),
+              ],
+            ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _pickAndAddPhoto(source: ImageSource.gallery),
+        icon: const Icon(Icons.add_photo_alternate_outlined),
+        label: const Text('फ़ोटो जोड़ें'),
+      ),
+    );
+  }
+
+  IconData _iconForCategory(DocCategory cat) {
+    switch (cat) {
+      case DocCategory.documents:
+        return Icons.badge_outlined;
+      case DocCategory.bills:
+        return Icons.receipt_long_outlined;
+      case DocCategory.events:
+        return Icons.celebration_outlined;
+      case DocCategory.others:
+        return Icons.photo_library_outlined;
+    }
+  }
+}
+
+class CategoryItemsScreen extends StatefulWidget {
+  final DocCategory category;
+  final List<SavedItem> items;
+  final Future<void> Function() onAddPhoto;
+  final Future<void> Function(SavedItem) onUpdateItem;
+  final Future<void> Function(String) onDeleteItem;
+
+  const CategoryItemsScreen({
+    super.key,
+    required this.category,
+    required this.items,
+    required this.onAddPhoto,
+    required this.onUpdateItem,
+    required this.onDeleteItem,
+  });
+
+  @override
+  State<CategoryItemsScreen> createState() => _CategoryItemsScreenState();
+}
+
+class _CategoryItemsScreenState extends State<CategoryItemsScreen> {
+  late List<SavedItem> _localItems;
+  String _selectedSubType = 'सब';
+
+  @override
+  void initState() {
+    super.initState();
+    _localItems = List.from(widget.items);
+  }
+
+  List<String> get _filterChips {
+    final set = <String>{'सब'};
+    for (final item in _localItems) {
+      set.add(item.subType);
+    }
+    return set.toList();
+  }
+
+  List<SavedItem> get _filteredItems {
+    if (_selectedSubType == 'सब') return _localItems;
+    return _localItems.where((e) => e.subType == _selectedSubType).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.category.title),
+      ),
+      body: Column(
+        children: [
+          SizedBox(
+            height: 52,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              scrollDirection: Axis.horizontal,
+              itemCount: _filterChips.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final chip = _filterChips[index];
+                final active = chip == _selectedSubType;
+                return ChoiceChip(
+                  label: Text(chip),
+                  selected: active,
+                  onSelected: (_) => setState(() => _selectedSubType = chip),
+                );
+              },
+            ),
+          ),
+          Expanded(
+            child: _filteredItems.isEmpty
+                ? const Center(child: Text('इस फ़ोल्डर में अभी कोई आइटम नहीं है।'))
+                : GridView.builder(
+                    padding: const EdgeInsets.all(12),
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 10,
+                      childAspectRatio: 0.82,
+                    ),
+                    itemCount: _filteredItems.length,
+                    itemBuilder: (context, index) {
+                      final item = _filteredItems[index];
+                      return Card(
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () async {
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => ItemViewerScreen(
+                                  item: item,
+                                  onUpdate: (updated) async {
+                                    await widget.onUpdateItem(updated);
+                                    setState(() {
+                                      final i = _localItems.indexWhere(
+                                        (e) => e.id == updated.id,
+                                      );
+                                      if (i != -1) _localItems[i] = updated;
+                                    });
+                                  },
+                                  onDelete: (id) async {
+                                    await widget.onDeleteItem(id);
+                                    setState(() {
+                                      _localItems.removeWhere((e) => e.id == id);
+                                    });
+                                  },
+                                ),
+                              ),
+                            );
+                          },
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: Image.file(
+                                  File(item.imagePath),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => const Center(
+                                    child: Icon(Icons.broken_image_outlined),
+                                  ),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    Text(
+                                      item.subType,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey.shade600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () async {
+          await widget.onAddPhoto();
+          if (!mounted) return;
+          Navigator.pop(context);
+        },
+        child: const Icon(Icons.add),
+      ),
+    );
+  }
+}
+
+class ItemViewerScreen extends StatefulWidget {
+  final SavedItem item;
+  final Future<void> Function(SavedItem) onUpdate;
+  final Future<void> Function(String) onDelete;
+
+  const ItemViewerScreen({
+    super.key,
+    required this.item,
+    required this.onUpdate,
+    required this.onDelete,
+  });
+
+  @override
+  State<ItemViewerScreen> createState() => _ItemViewerScreenState();
+}
+
+class _ItemViewerScreenState extends State<ItemViewerScreen> {
+  late SavedItem _current;
+
+  @override
+  void initState() {
+    super.initState();
+    _current = SavedItem(
+      id: widget.item.id,
+      imagePath: widget.item.imagePath,
+      category: widget.item.category,
+      label: widget.item.label,
+      subType: widget.item.subType,
+      isLocked: widget.item.isLocked,
+      createdAtMs: widget.item.createdAtMs,
+    );
+  }
+
+  Future<void> _renameDialog() async {
+    final ctrl = TextEditingController(text: _current.label);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('नाम बदलें'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('रद्द करें'),
+          ),
           FilledButton(
-            onPressed: () async {
-              final prefs = await SharedPreferences.getInstance();
-              _geminiApiKey = keyCtrl.text.trim();
-              await prefs.setString(_kApiKey, _geminiApiKey);
-              if (ctx.mounted) Navigator.pop(ctx);
-              _snack('BYOK API Key सेव हो गई।');
-            },
+            onPressed: () => Navigator.pop(ctx, true),
             child: const Text('सेव करें'),
           ),
         ],
       ),
     );
+    if (ok == true && ctrl.text.trim().isNotEmpty) {
+      setState(() => _current.label = ctrl.text.trim());
+      await widget.onUpdate(_current);
+    }
+    ctrl.dispose();
   }
 
-  void _snack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  Future<void> _sharePhoto() async {
+    final file = File(_current.imagePath);
+    if (!await file.exists()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('फ़ाइल फ़ोन में नहीं मिली।')),
+      );
+      return;
+    }
+    await Share.shareXFiles(
+      [XFile(_current.imagePath)],
+      text: _current.label,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
-    }
-
-    final hasByok = _geminiApiKey.trim().isNotEmpty;
-
     return Scaffold(
+      backgroundColor: Colors.black,
       appBar: AppBar(
-        title: const Text('CEO Business AI'),
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(_current.label),
         actions: [
-          DropdownButton<String>(
-            value: _currency,
-            underline: const SizedBox.shrink(),
-            items: _currencies
-                .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                .toList(),
-            onChanged: (v) {
-              if (v != null) _setCurrency(v);
-            },
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: 'नाम बदलें',
+            onPressed: _renameDialog,
           ),
           IconButton(
-            icon: const Icon(Icons.key),
-            tooltip: 'BYOK API Key',
-            onPressed: _openByokDialog,
+            icon: const Icon(Icons.delete_outline),
+            tooltip: 'हटाएँ',
+            onPressed: () async {
+              await widget.onDelete(_current.id);
+              if (mounted) Navigator.pop(context);
+            },
           ),
         ],
       ),
       body: Column(
         children: [
-          if (_aiLoading) const LinearProgressIndicator(minHeight: 3),
           Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(14),
-              children: [
-                Card(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const Text(
-                          '1 मोबाइल नंबर = 1 लॉक बिज़नेस',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Currency: $_currency • BYOK: ${hasByok ? "Set" : "Not Set"}',
-                          style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                        ),
-                        const SizedBox(height: 10),
-                        DropdownButtonFormField<String>(
-                          value: _selectedModel,
-                          decoration: const InputDecoration(
-                            labelText: 'AI मॉडल चुनें (20 Models)',
-                            border: OutlineInputBorder(),
-                          ),
-                          items: _geminiModels
-                              .map((m) => DropdownMenuItem(value: m, child: Text(m)))
-                              .toList(),
-                          onChanged: (v) {
-                            if (v != null) _setModel(v);
-                          },
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _phoneCtrl,
-                          keyboardType: TextInputType.phone,
-                          decoration: const InputDecoration(
-                            labelText: 'मोबाइल नंबर (10 अंक)',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        FilledButton.icon(
-                          onPressed: () => _checkOrLoadPhone(_phoneCtrl.text),
-                          icon: const Icon(Icons.verified_user),
-                          label: const Text('नंबर जांचें / लॉक आईडी खोलें'),
-                        ),
-                      ],
-                    ),
+            child: InteractiveViewer(
+              child: Center(
+                child: Image.file(
+                  File(_current.imagePath),
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const Text(
+                    'फ़ोटो लोड नहीं हो सका',
+                    style: TextStyle(color: Colors.white),
                   ),
                 ),
-                const SizedBox(height: 12),
-                if (_lockedPhone.length == 10 && !_isLocked)
-                  Card(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            'नंबर $_lockedPhone के लिए बिज़नेस लॉक करें',
-                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'लॉक होने के बाद इस मोबाइल नंबर पर बिज़नेस नाम या आईडी नहीं बदलेगी।',
-                            style: TextStyle(fontSize: 12),
-                          ),
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: _bizNameCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'बिज़नेस का नाम',
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          FilledButton(
-                            onPressed: _lockBusinessForPhone,
-                            child: const Text('बिज़नेस लॉक करें'),
-                          ),
-                        ],
-                      ),
-                    ),
+              ),
+            ),
+          ),
+          Container(
+            color: const Color(0xFF18191C),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                TextButton.icon(
+                  onPressed: _sharePhoto,
+                  icon: const Icon(Icons.share, color: Colors.white),
+                  label: const Text('शेयर करें', style: TextStyle(color: Colors.white)),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    setState(() => _current.isLocked = !_current.isLocked);
+                    await widget.onUpdate(_current);
+                  },
+                  icon: Icon(
+                    _current.isLocked ? Icons.lock : Icons.lock_open,
+                    color: Colors.amber,
                   ),
-                if (_isLocked) ...[
-                  Card(
-                    color: Colors.indigo.shade50,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.lock, size: 18),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  'लॉक बिज़नेस: $_businessName',
-                                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text('लॉक नंबर: $_lockedPhone'),
-                          Text('मॉडल: $_selectedModel'),
-                          const Divider(height: 20),
-                          Text('कुल बिक्री (Sale): $_currency$_totalSale'),
-                          Text('कुल माल लागत (Cost): $_currency$_totalCost'),
-                          Text('कुल अन्य खर्चा (Expense): $_currency$_totalExpense'),
-                          const SizedBox(height: 6),
-                          Text(
-                            'असली स्थिति: ${_netProfit >= 0 ? "+$_currency$_netProfit (प्रॉफिट)" : "-$_currency${_netProfit.abs()} (घाटा)"}',
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            _breakEvenSummary,
-                            style: const TextStyle(fontSize: 13),
-                          ),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton.icon(
-                              onPressed: _aiLoading ? null : _askAiAnalysis,
-                              icon: const Icon(Icons.psychology),
-                              label: Text(
-                                _aiLoading ? 'AI विश्लेषण जारी...' : 'AI से बिज़नेस की स्थिति व सुधार जानें',
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  label: Text(
+                    _current.isLocked ? 'लॉक है' : 'अनलॉक',
+                    style: const TextStyle(color: Colors.white),
                   ),
-                  if (_aiAdviceText.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Card(
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'AI बिज़नेस सलाहकार रिपोर्ट',
-                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                            ),
-                            const SizedBox(height: 8),
-                            SelectableText(
-                              _aiAdviceText,
-                              style: const TextStyle(fontSize: 14, height: 1.5),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  Card(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const Text(
-                            'बिज़नेस हिसाब जोड़ें',
-                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: _saleCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: InputDecoration(
-                              labelText: 'बिक्री / Sale ($_currency)',
-                              border: const OutlineInputBorder(),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: _costCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: InputDecoration(
-                              labelText: 'माल की लागत / Cost ($_currency)',
-                              border: const OutlineInputBorder(),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: _expenseCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: InputDecoration(
-                              labelText: 'अन्य खर्चा / Expense ($_currency)',
-                              border: const OutlineInputBorder(),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          FilledButton(
-                            onPressed: _saveAccountingEntry,
-                            child: const Text('हिसाब सेव करें'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ],
             ),
           ),
