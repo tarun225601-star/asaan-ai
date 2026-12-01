@@ -61,16 +61,18 @@ class VaultMediaItem {
     required this.addedAtMs,
   });
 
-  Map<String, dynamic> toMap() => {
-        'id': id,
-        'path': path,
-        'isVideo': isVideo,
-        'listType': listType.name,
-        'mlTag': mlTag,
-        'addedAtMs': addedAtMs,
-      };
+  Map toMap() {
+    return {
+      'id': id,
+      'path': path,
+      'isVideo': isVideo,
+      'listType': listType.name,
+      'mlTag': mlTag,
+      'addedAtMs': addedAtMs,
+    };
+  }
 
-  factory VaultMediaItem.fromMap(Map<String, dynamic> map) {
+  factory VaultMediaItem.fromMap(Map map) {
     final lName = map['listType'] as String? ?? AutoListType.normalPhotos.name;
     final matched = AutoListType.values.firstWhere(
       (e) => e.name == lName,
@@ -116,7 +118,7 @@ class RealOfflineMlEngine {
         lower.endsWith('.webm');
   }
 
-  static Future> processPhoto({
+  static Future processPhoto({
     required String filePath,
     required bool ocrOn,
     required bool objOn,
@@ -217,7 +219,7 @@ class RealOfflineMlEngine {
     };
   }
 
-  static Future<void> close() async {
+  static Future close() async {
     await _textRecognizer.close();
     await _objectDetector.close();
     await _poseDetector.close();
@@ -228,10 +230,12 @@ class AutoVaultHomeScreen extends StatefulWidget {
   const AutoVaultHomeScreen({super.key});
 
   @override
-  State<AutoVaultHomeScreen> createState() => _AutoVaultHomeScreenState();
+  State createState() {
+    return _AutoVaultHomeScreenState();
+  }
 }
 
-class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
+class _AutoVaultHomeScreenState extends State {
   static const String _itemsKey = 'compat_ml_vault_items_v1';
   static const String _ocrKey = 'compat_ml_ocr_v1';
   static const String _objKey = 'compat_ml_obj_v1';
@@ -243,7 +247,7 @@ class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
   bool _objEnabled = true;
   bool _poseEnabled = true;
 
-  List<VaultMediaItem> _items = [];
+  List _items = [];
   bool _loading = true;
   bool _processing = false;
 
@@ -259,7 +263,7 @@ class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
     super.dispose();
   }
 
-  Future<void> _loadData() async {
+  Future _loadData() async {
     final prefs = await SharedPreferences.getInstance();
     _ocrEnabled = prefs.getBool(_ocrKey) ?? true;
     _objEnabled = prefs.getBool(_objKey) ?? true;
@@ -269,9 +273,7 @@ class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
     if (raw != null && raw.isNotEmpty) {
       try {
         final list = jsonDecode(raw) as List;
-        _items = list
-            .map((e) => VaultMediaItem.fromMap(Map<String, dynamic>.from(e as Map)))
-            .toList();
+        _items = list.map((e) => VaultMediaItem.fromMap(e as Map)).toList();
       } catch (_) {
         _items = [];
       }
@@ -279,29 +281,29 @@ class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
     if (mounted) setState(() => _loading = false);
   }
 
-  Future<void> _saveSwitches() async {
+  Future _saveSwitches() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_ocrKey, _ocrEnabled);
     await prefs.setBool(_objKey, _objEnabled);
     await prefs.setBool(_poseKey, _poseEnabled);
   }
 
-  Future<void> _saveItems() async {
+  Future _saveItems() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _itemsKey,
-      jsonEncode(_items.map((e) => e.toMap()).toList()),
+      jsonEncode(_items.map((e) => (e as VaultMediaItem).toMap()).toList()),
     );
   }
 
-  Future<void> _pickAndAutoSort() async {
+  Future _pickAndAutoSort() async {
     try {
       final picked = await _picker.pickMultipleMedia(imageQuality: 85);
       if (picked.isEmpty) return;
 
       setState(() => _processing = true);
       final now = DateTime.now().millisecondsSinceEpoch;
-      final List<VaultMediaItem> added = [];
+      final List added = [];
 
       for (int i = 0; i < picked.length; i++) {
         final path = picked[i].path;
@@ -360,32 +362,35 @@ class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
     }
   }
 
-  List<VaultMediaItem> _itemsFor(AutoListType type) {
-    return _items.where((item) => item.listType == type).toList();
+  List _itemsFor(AutoListType type) {
+    return _items.where((item) => (item as VaultMediaItem).listType == type).toList();
   }
 
   void _openList(AutoListType type) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => VaultListDetailScreen(
-          listType: type,
-          initialItems: _itemsFor(type),
-          onMove: (id, target) async {
-            final idx = _items.indexWhere((e) => e.id == id);
-            if (idx != -1) {
-              setState(() {
-                _items[idx].listType = target;
-                _items[idx].isVideo = target == AutoListType.videos;
-              });
+        builder: (_) {
+          return VaultListDetailScreen(
+            listType: type,
+            initialItems: _itemsFor(type),
+            onMove: (id, target) async {
+              final idx = _items.indexWhere((e) => (e as VaultMediaItem).id == id);
+              if (idx != -1) {
+                setState(() {
+                  (_items[idx] as VaultMediaItem).listType = target;
+                  (_items[idx] as VaultMediaItem).isVideo =
+                      target == AutoListType.videos;
+                });
+                await _saveItems();
+              }
+            },
+            onDelete: (id) async {
+              setState(() => _items.removeWhere((e) => (e as VaultMediaItem).id == id));
               await _saveItems();
-            }
-          },
-          onDelete: (id) async {
-            setState(() => _items.removeWhere((e) => e.id == id));
-            await _saveItems();
-          },
-        ),
+            },
+          );
+        },
       ),
     ).then((_) => setState(() {}));
   }
@@ -489,7 +494,7 @@ class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
                 const SizedBox(height: 10),
                 ...AutoListType.values.map((type) {
                   final list = _itemsFor(type);
-                  final first = list.isNotEmpty ? list.first : null;
+                  final first = list.isNotEmpty ? list.first as VaultMediaItem : null;
 
                   return Card(
                     color: const Color(0xFF171929),
@@ -577,9 +582,9 @@ class _AutoVaultHomeScreenState extends State<AutoVaultHomeScreen> {
 
 class VaultListDetailScreen extends StatefulWidget {
   final AutoListType listType;
-  final List<VaultMediaItem> initialItems;
-  final Future<void> Function(String id, AutoListType target) onMove;
-  final Future<void> Function(String id) onDelete;
+  final List initialItems;
+  final Function onMove;
+  final Function onDelete;
 
   const VaultListDetailScreen({
     super.key,
@@ -590,27 +595,31 @@ class VaultListDetailScreen extends StatefulWidget {
   });
 
   @override
-  State<VaultListDetailScreen> createState() => _VaultListDetailScreenState();
+  State createState() {
+    return _VaultListDetailScreenState();
+  }
 }
 
-class _VaultListDetailScreenState extends State<VaultListDetailScreen> {
-  late List<VaultMediaItem> _items;
+class _VaultListDetailScreenState extends State {
+  late List _items;
 
   @override
   void initState() {
     super.initState();
-    _items = List.from(widget.initialItems);
+    final detailWidget = widget as VaultListDetailScreen;
+    _items = List.from(detailWidget.initialItems);
   }
 
-  Future<void> _share(String path) async {
+  Future _share(String path) async {
     if (!await File(path).exists()) return;
     await Share.shareXFiles([XFile(path)]);
   }
 
   @override
   Widget build(BuildContext context) {
+    final detailWidget = widget as VaultListDetailScreen;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.listType.title)),
+      appBar: AppBar(title: Text(detailWidget.listType.title)),
       body: _items.isEmpty
           ? const Center(child: Text('इस लिस्ट में अभी कोई फ़ाइल नहीं है।'))
           : GridView.builder(
@@ -623,7 +632,7 @@ class _VaultListDetailScreenState extends State<VaultListDetailScreen> {
               ),
               itemCount: _items.length,
               itemBuilder: (context, index) {
-                final item = _items[index];
+                final item = _items[index] as VaultMediaItem;
                 final fileName = item.path.split('/').last;
 
                 return Card(
@@ -695,30 +704,30 @@ class _VaultListDetailScreenState extends State<VaultListDetailScreen> {
                             icon: const Icon(Icons.share, size: 20),
                             onPressed: () => _share(item.path),
                           ),
-                          PopupMenuButton<AutoListType>(
+                          PopupMenuButton(
                             tooltip: 'लिस्ट बदलें',
                             icon: const Icon(
                               Icons.drive_file_move_outlined,
                               size: 20,
                             ),
                             onSelected: (target) async {
-                              await widget.onMove(item.id, target);
+                              await detailWidget.onMove(item.id, target);
                               setState(() => _items.removeAt(index));
                             },
-                            itemBuilder: (_) => AutoListType.values
-                                .map(
-                                  (t) => PopupMenuItem(
-                                    value: t,
-                                    child: Text(t.title),
-                                  ),
-                                )
-                                .toList(),
+                            itemBuilder: (_) {
+                              return AutoListType.values.map((t) {
+                                return PopupMenuItem(
+                                  value: t,
+                                  child: Text(t.title),
+                                );
+                              }).toList();
+                            },
                           ),
                           IconButton(
                             tooltip: 'हटाएँ',
                             icon: const Icon(Icons.delete_outline, size: 20),
                             onPressed: () async {
-                              await widget.onDelete(item.id);
+                              await detailWidget.onDelete(item.id);
                               setState(() => _items.removeAt(index));
                             },
                           ),
