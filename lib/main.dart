@@ -47,7 +47,7 @@ enum AutoListType {
 class VaultMediaItem {
   final String id;
   final String path;
-  final bool isVideo;
+  bool isVideo;
   AutoListType listType;
   String mlTag;
   final int addedAtMs;
