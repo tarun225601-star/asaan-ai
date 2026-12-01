@@ -1,25 +1,25 @@
 name: aasan_ai
-description: Study question solver app with 4 methods, mastery loop, voice, and offline saved questions.
+description: Zero-server offline auto playlist app using real on-device ML Kit models.
 publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: ">=3.3.0 <4.0.0"
+  sdk: ">=3.5.0 <4.0.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  http: ^1.2.2
-  shared_preferences: ^2.2.3
-  share_plus: ^10.0.2
-  flutter_tts: ^4.0.2
-  speech_to_text: ^6.6.2
+  shared_preferences: ^2.3.2
   image_picker: ^1.1.2
+  share_plus: ^10.0.2
+  google_mlkit_text_recognition: ^1.0.3
+  google_mlkit_object_detection: ^1.0.3
+  google_mlkit_pose_detection: ^1.0.3
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^3.0.0
+  flutter_lints: ^4.0.0
 
 flutter:
   uses-material-design: true
