@@ -6,11 +6,11 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const BolkarBillApp());
+  runApp(const GeminiStyleVoiceBillApp());
 }
 
-class BolkarBillApp extends StatelessWidget {
-  const BolkarBillApp({super.key});
+class GeminiStyleVoiceBillApp extends StatelessWidget {
+  const GeminiStyleVoiceBillApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -19,12 +19,12 @@ class BolkarBillApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.green,
+          seedColor: const Color(0xFF8AB4F8),
           brightness: Brightness.dark,
         ),
-        scaffoldBackgroundColor: const Color(0xFF0C1210),
+        scaffoldBackgroundColor: const Color(0xFF131314),
       ),
-      home: const VoiceBillHomeScreen(),
+      home: const GeminiVoiceBillScreen(),
     );
   }
 }
@@ -57,7 +57,7 @@ class BillLineItem {
     return BillLineItem(
       name: map['name'] as String? ?? 'सामान',
       qty: (map['qty'] as num? ?? 1).toDouble(),
-      unit: map['unit'] as String? ?? 'नग',
+      unit: map['unit'] as String? ?? 'किलो',
       rate: (map['rate'] as num? ?? 0).toDouble(),
     );
   }
@@ -106,9 +106,8 @@ class SavedBill {
   }
 }
 
-/// आवाज़ के वाक्य से आइटम, मात्रा, यूनिट, रेट, ग्राहक और नकद/उधार निकालने वाला पार्सर
-class VoiceBillParser {
-  static String _normalizeHindiNumbers(String input) {
+class RateListBillExtractor {
+  static String _normalizeNumbers(String input) {
     String text = input.toLowerCase();
     const Map wordNums = {
       'एक': '1',
@@ -143,8 +142,29 @@ class VoiceBillParser {
     return text.trim();
   }
 
-  static Map parseSpeech(String rawSpeech, Map savedRates) {
-    final cleaned = _normalizeHindiNumbers(rawSpeech);
+  static String _detectUnitNear(String windowText) {
+    if (windowText.contains('दर्जन') || windowText.contains('dozen')) {
+      return 'दर्जन';
+    }
+    if (windowText.contains('पेटी') ||
+        windowText.contains('box') ||
+        windowText.contains('crate')) {
+      return 'पेटी';
+    }
+    if (windowText.contains('ग्राम') || windowText.contains('gm')) {
+      return 'ग्राम';
+    }
+    if (windowText.contains('लीटर') || windowText.contains('liter')) {
+      return 'लीटर';
+    }
+    if (windowText.contains('नग') || windowText.contains('पीस')) {
+      return 'नग';
+    }
+    return 'किलो';
+  }
+
+  static Map extractFromLongSpeech(String rawSpeech, Map savedRates) {
+    final cleaned = _normalizeNumbers(rawSpeech);
     bool isUdhaar = cleaned.contains('उधार') ||
         cleaned.contains('बाकी') ||
         cleaned.contains('udhar') ||
@@ -159,80 +179,75 @@ class VoiceBillParser {
       customerName = custMatch.group(1)!;
     }
 
-    // कॉमा, 'और', 'तथा', 'and' से अलग-अलग आइटम तोड़ें
-    final parts = cleaned.split(RegExp(r',|\bऔर\b|\bतथा\b|\band\b|\bप्लस\b'));
-    final List items = [];
+    final List matches = [];
+    savedRates.forEach((key, rateVal) {
+      final itemKey = key.toString().toLowerCase().trim();
+      if (itemKey.isEmpty) return;
 
-    for (final rawPart in parts) {
-      final part = rawPart.trim();
-      if (part.isEmpty) continue;
-      if (part.startsWith('ग्राहक') ||
-          part.startsWith('नाम') ||
-          part.startsWith('customer') ||
-          part == 'उधार' ||
-          part == 'नकद') {
-        continue;
-      }
-
-      final numMatches = RegExp(r'(\d+(?:\.\d+)?)').allMatches(part).toList();
-      if (numMatches.isEmpty) continue;
-
-      double qty = double.tryParse(numMatches.first.group(1) ?? '1') ?? 1;
-      double rate = 0;
-      if (numMatches.length >= 2) {
-        rate = double.tryParse(numMatches[1].group(1) ?? '0') ?? 0;
-      }
-
-      String unit = 'नग';
-      if (part.contains('किलो') || part.contains('kg') || part.contains('kilo')) {
-        unit = 'किलो';
-      } else if (part.contains('दर्जन') || part.contains('dozen')) {
-        unit = 'दर्जन';
-      } else if (part.contains('पेटी') || part.contains('box') || part.contains('crate')) {
-        unit = 'पेटी';
-      } else if (part.contains('ग्राम') || part.contains('gm')) {
-        unit = 'ग्राम';
-      } else if (part.contains('लीटर') || part.contains('liter')) {
-        unit = 'लीटर';
-      }
-
-      // संख्या और फालतू शब्द हटाकर सामान का नाम निकालें
-      String itemName = part
-          .replaceAll(RegExp(r'\d+(?:\.\d+)?'), ' ')
-          .replaceAll(
-            RegExp(
-              r'\b(किलो|kg|kilo|दर्जन|dozen|पेटी|box|crate|ग्राम|gm|लीटर|liter|रुपये|रुपए|rupees|rs|₹|का|की|के|भाव|रेट|rate|हिसाब|से|उधार|बाकी|नकद|ग्राहक|नाम)\b',
-            ),
-            ' ',
-          )
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
-
-      if (itemName.isEmpty) {
-        itemName = 'सामान';
-      }
-
-      // अगर यूज़र ने रेट नहीं बोला तो दुकान की सेव रेट लिस्ट से उठाएँ
-      if (rate <= 0) {
-        savedRates.forEach((k, v) {
-          if (itemName.contains(k.toString().toLowerCase())) {
-            rate = (v as num).toDouble();
-          }
+      int searchStart = 0;
+      while (searchStart < cleaned.length) {
+        final foundIdx = cleaned.indexOf(itemKey, searchStart);
+        if (foundIdx == -1) break;
+        matches.add({
+          'name': itemKey,
+          'rate': (rateVal as num).toDouble(),
+          'pos': foundIdx,
         });
+        searchStart = foundIdx + itemKey.length;
+      }
+    });
+
+    matches.sort((a, b) {
+      final pa = (a as Map)['pos'] as int;
+      final pb = (b as Map)['pos'] as int;
+      return pa.compareTo(pb);
+    });
+
+    final List extractedItems = [];
+
+    for (int i = 0; i < matches.length; i++) {
+      final m = matches[i] as Map;
+      final String itemName = m['name'] as String;
+      final double savedRate = m['rate'] as double;
+      final int pos = m['pos'] as int;
+
+      final int prevEnd = i == 0
+          ? 0
+          : ((matches[i - 1] as Map)['pos'] as int) +
+              ((matches[i - 1] as Map)['name'] as String).length;
+      final String beforeSlice = cleaned.substring(prevEnd, pos);
+
+      final int nextStart = i + 1 < matches.length
+          ? ((matches[i + 1] as Map)['pos'] as int)
+          : cleaned.length;
+      final String afterSlice =
+          cleaned.substring(pos + itemName.length, nextStart);
+
+      double qty = 1.0;
+      String unit = 'किलो';
+
+      final beforeNums =
+          RegExp(r'(\d+(?:\.\d+)?)').allMatches(beforeSlice).toList();
+      if (beforeNums.isNotEmpty) {
+        qty = double.tryParse(beforeNums.last.group(1) ?? '1') ?? 1.0;
+        unit = _detectUnitNear(beforeSlice);
+      } else {
+        final afterNums =
+            RegExp(r'(\d+(?:\.\d+)?)').allMatches(afterSlice).toList();
+        if (afterNums.isNotEmpty) {
+          qty = double.tryParse(afterNums.first.group(1) ?? '1') ?? 1.0;
+          unit = _detectUnitNear(afterSlice);
+        }
       }
 
-      // अगर केवल 1 संख्या बोली गई और वह 30 से बड़ी है (जैसे "आम 120 रुपये"), तो 1 नग × 120 मानें
-      if (numMatches.length == 1 && qty >= 30 && rate == 0) {
-        rate = qty;
-        qty = 1;
-      }
+      if (qty <= 0) qty = 1.0;
 
-      items.add(
+      extractedItems.add(
         BillLineItem(
           name: itemName,
           qty: qty,
           unit: unit,
-          rate: rate,
+          rate: savedRate,
         ),
       );
     }
@@ -240,32 +255,31 @@ class VoiceBillParser {
     return {
       'customerName': customerName,
       'isUdhaar': isUdhaar,
-      'items': items,
+      'items': extractedItems,
     };
   }
 }
 
-class VoiceBillHomeScreen extends StatefulWidget {
-  const VoiceBillHomeScreen({super.key});
+class GeminiVoiceBillScreen extends StatefulWidget {
+  const GeminiVoiceBillScreen({super.key});
 
   @override
   State createState() {
-    return _VoiceBillHomeScreenState();
+    return _GeminiVoiceBillScreenState();
   }
 }
 
-class _VoiceBillHomeScreenState extends State {
-  static const String _billsKey = 'bolkar_bills_v1';
-  static const String _ratesKey = 'bolkar_saved_rates_v1';
+class _GeminiVoiceBillScreenState extends State {
+  static const String _billsKey = 'gemini_style_bills_v1';
+  static const String _ratesKey = 'gemini_style_rates_v1';
 
   final stt.SpeechToText _speech = stt.SpeechToText();
-  final TextEditingController _manualVoiceCtrl = TextEditingController();
-  final TextEditingController _customerCtrl =
+  final TextEditingController _promptCtrl = TextEditingController();
+  final TextEditingController _customerNameCtrl =
       TextEditingController(text: 'नकद ग्राहक');
 
   bool _speechReady = false;
   bool _isListening = false;
-  String _spokenWords = '';
   bool _isUdhaar = false;
 
   List _draftItems = [];
@@ -282,31 +296,31 @@ class _VoiceBillHomeScreenState extends State {
   @override
   void initState() {
     super.initState();
-    _initAll();
+    _loadAll();
   }
 
   @override
   void dispose() {
     _speech.stop();
-    _manualVoiceCtrl.dispose();
-    _customerCtrl.dispose();
+    _promptCtrl.dispose();
+    _customerNameCtrl.dispose();
     super.dispose();
   }
 
-  Future _initAll() async {
+  Future _loadAll() async {
     final prefs = await SharedPreferences.getInstance();
-    final billsRaw = prefs.getString(_billsKey);
-    if (billsRaw != null && billsRaw.isNotEmpty) {
+    final rawBills = prefs.getString(_billsKey);
+    if (rawBills != null && rawBills.isNotEmpty) {
       try {
-        final decoded = jsonDecode(billsRaw) as List;
+        final decoded = jsonDecode(rawBills) as List;
         _savedBills = decoded.map((e) => SavedBill.fromMap(e as Map)).toList();
       } catch (_) {}
     }
 
-    final ratesRaw = prefs.getString(_ratesKey);
-    if (ratesRaw != null && ratesRaw.isNotEmpty) {
+    final rawRates = prefs.getString(_ratesKey);
+    if (rawRates != null && rawRates.isNotEmpty) {
       try {
-        _savedRates = Map.from(jsonDecode(ratesRaw) as Map);
+        _savedRates = Map.from(jsonDecode(rawRates) as Map);
       } catch (_) {}
     }
 
@@ -328,7 +342,7 @@ class _VoiceBillHomeScreenState extends State {
     if (mounted) setState(() {});
   }
 
-  Future _saveBillsToDisk() async {
+  Future _saveBills() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _billsKey,
@@ -336,18 +350,16 @@ class _VoiceBillHomeScreenState extends State {
     );
   }
 
-  Future _saveRatesToDisk() async {
+  Future _saveRates() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_ratesKey, jsonEncode(_savedRates));
   }
 
-  Future _toggleMic() async {
+  Future _toggleVoice() async {
     if (!_speechReady) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text(
-            'माइक तैयार नहीं है—नीचे बॉक्स में बोलकर/कीबोर्ड माइक से भी लिख सकते हैं।',
-          ),
+          content: Text('माइक उपलब्ध नहीं—नीचे बॉक्स में बोलकर/लिखकर भेजें।'),
         ),
       );
       return;
@@ -356,324 +368,429 @@ class _VoiceBillHomeScreenState extends State {
     if (_isListening) {
       await _speech.stop();
       setState(() => _isListening = false);
-      if (_spokenWords.trim().isNotEmpty) {
-        _applyParsedText(_spokenWords);
+      if (_promptCtrl.text.trim().isNotEmpty) {
+        _processPrompt(_promptCtrl.text);
       }
       return;
     }
 
-    setState(() {
-      _isListening = true;
-      _spokenWords = '';
-    });
-
+    setState(() => _isListening = true);
     await _speech.listen(
       localeId: 'hi_IN',
-      listenFor: const Duration(seconds: 25),
-      pauseFor: const Duration(seconds: 4),
+      listenFor: const Duration(seconds: 40),
+      pauseFor: const Duration(seconds: 5),
       onResult: (result) {
-        setState(() {
-          _spokenWords = result.recognizedWords;
-          _manualVoiceCtrl.text = _spokenWords;
-        });
+        setState(() => _promptCtrl.text = result.recognizedWords);
         if (result.finalResult) {
           setState(() => _isListening = false);
-          _applyParsedText(result.recognizedWords);
+          _processPrompt(result.recognizedWords);
         }
       },
     );
   }
 
-  void _applyParsedText(String text) {
-    if (text.trim().isEmpty) return;
-    final parsed = VoiceBillParser.parseSpeech(text, _savedRates);
-    final newItems = parsed['items'] as List;
+  void _processPrompt(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+
+    final parsed = RateListBillExtractor.extractFromLongSpeech(clean, _savedRates);
+    final found = parsed['items'] as List;
 
     setState(() {
-      _customerCtrl.text = parsed['customerName'] as String;
+      _customerNameCtrl.text = parsed['customerName'] as String;
       _isUdhaar = parsed['isUdhaar'] as bool;
-      if (newItems.isNotEmpty) {
-        _draftItems.addAll(newItems);
-      }
+      _draftItems = found;
     });
 
-    if (newItems.isEmpty) {
+    if (found.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'मात्रा और रेट साफ़ नहीं मिला—जैसे बोलें: "5 किलो आम 120 रुपये"',
+            'लिस्ट का कोई आइटम वाक्य में नहीं मिला—सेटिंग्स से आइटम व रेट जोड़ें।',
           ),
         ),
       );
     }
   }
 
-  double get _draftGrandTotal {
+  double get _draftTotal {
     double sum = 0;
-    for (final item in _draftItems) {
-      sum += (item as BillLineItem).total;
+    for (final it in _draftItems) {
+      sum += (it as BillLineItem).total;
     }
     return sum;
   }
 
-  String _formatBillReceipt(SavedBill bill) {
-    final buffer = StringBuffer();
-    buffer.writeln('🧾 *पक्का / कच्चा बिल*');
-    buffer.writeln('ग्राहक: ${bill.customerName}');
-    buffer.writeln('भुगतान: ${bill.isUdhaar ? "उधार (बाकी)" : "नकद (Cash)"}');
-    buffer.writeln('समय: ${bill.createdAtText}');
-    buffer.writeln('------------------------');
+  String _formatReceipt(SavedBill bill) {
+    final sb = StringBuffer();
+    sb.writeln('🧾 *बिल हिसाब*');
+    sb.writeln('नाम: ${bill.customerName}');
+    sb.writeln('हिसाब: ${bill.isUdhaar ? "उधार (बाकी)" : "नकद"}');
+    sb.writeln('समय: ${bill.createdAtText}');
+    sb.writeln('-------------------');
     for (int i = 0; i < bill.items.length; i++) {
       final it = bill.items[i] as BillLineItem;
-      buffer.writeln(
+      sb.writeln(
         '${i + 1}. ${it.name} (${it.qty} ${it.unit} × ₹${it.rate.toStringAsFixed(0)}) = ₹${it.total.toStringAsFixed(0)}',
       );
     }
-    buffer.writeln('------------------------');
-    buffer.writeln('*कुल योग: ₹${bill.grandTotal.toStringAsFixed(0)}*');
-    return buffer.toString();
+    sb.writeln('-------------------');
+    sb.writeln('*कुल योग: ₹${bill.grandTotal.toStringAsFixed(0)}*');
+    return sb.toString();
   }
 
-  Future _confirmAndSaveBill() async {
+  Future _saveBillByName() async {
     if (_draftItems.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('बिल में कम से कम 1 आइटम जोड़ें।')),
+        const SnackBar(content: Text('पहले बोलकर या लिखकर आइटम छांटें।')),
       );
       return;
     }
 
+    final String name = _customerNameCtrl.text.trim().isEmpty
+        ? 'नकद ग्राहक'
+        : _customerNameCtrl.text.trim();
     final now = DateTime.now();
-    final timeStr =
-        '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year} '
+    final stamp =
+        '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')} '
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
     final bill = SavedBill(
       id: '${now.millisecondsSinceEpoch}',
-      customerName: _customerCtrl.text.trim().isEmpty
-          ? 'नकद ग्राहक'
-          : _customerCtrl.text.trim(),
+      customerName: name,
       isUdhaar: _isUdhaar,
       items: List.from(_draftItems),
-      grandTotal: _draftGrandTotal,
-      createdAtText: timeStr,
+      grandTotal: _draftTotal,
+      createdAtText: stamp,
     );
 
     setState(() {
       _savedBills.insert(0, bill);
       _draftItems.clear();
-      _spokenWords = '';
-      _manualVoiceCtrl.clear();
-      _customerCtrl.text = 'नकद ग्राहक';
+      _promptCtrl.clear();
       _isUdhaar = false;
     });
 
-    await _saveBillsToDisk();
+    await _saveBills();
 
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '₹${bill.grandTotal.toStringAsFixed(0)} का बिल सेव हो गया!',
+          '$name के नाम से ₹${bill.grandTotal.toStringAsFixed(0)} का बिल सेव हो गया!',
         ),
       ),
     );
   }
 
-  void _editOrAddItemDialog({int? editIndex}) {
-    final existing =
-        editIndex != null ? _draftItems[editIndex] as BillLineItem : null;
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final qtyCtrl =
-        TextEditingController(text: existing != null ? '${existing.qty}' : '1');
-    final rateCtrl = TextEditingController(
-        text: existing != null ? '${existing.rate}' : '');
-    String selectedUnit = existing?.unit ?? 'किलो';
-
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            return AlertDialog(
-              title: Text(editIndex == null ? 'आइटम जोड़ें' : 'आइटम सुधारें'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(labelText: 'सामान का नाम'),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: qtyCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(labelText: 'मात्रा'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        DropdownButton(
-                          value: selectedUnit,
-                          items: ['किलो', 'नग', 'दर्जन', 'पेटी', 'ग्राम', 'लीटर']
-                              .map((u) =>
-                                  DropdownMenuItem(value: u, child: Text(u)))
-                              .toList(),
-                          onChanged: (v) {
-                            if (v != null) {
-                              setDialogState(() => selectedUnit = v as String);
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: rateCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration:
-                          const InputDecoration(labelText: 'रेट (₹ प्रति यूनिट)'),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('रद्द करें'),
-                ),
-                ElevatedButton(
-                  onPressed: () {
-                    final n = nameCtrl.text.trim();
-                    final q = double.tryParse(qtyCtrl.text.trim()) ?? 1;
-                    final r = double.tryParse(rateCtrl.text.trim()) ?? 0;
-                    if (n.isEmpty) return;
-
-                    final updated = BillLineItem(
-                      name: n,
-                      qty: q,
-                      unit: selectedUnit,
-                      rate: r,
-                    );
-                    setState(() {
-                      if (editIndex == null) {
-                        _draftItems.add(updated);
-                      } else {
-                        _draftItems[editIndex] = updated;
-                      }
-                    });
-                    Navigator.pop(ctx);
-                  },
-                  child: const Text('ठीक है'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  void _openRateListSheet() {
-    final itemCtrl = TextEditingController();
-    final rateCtrl = TextEditingController();
+  /// सेटिंग्स शीट: आइटम लिस्ट + सेव बिल + नाम के हिसाब से उधारी खाता
+  void _openSettingsSheet() {
+    final itemNameCtrl = TextEditingController();
+    final itemRateCtrl = TextEditingController();
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      backgroundColor: const Color(0xFF1E1F20),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       builder: (ctx) {
         return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            final keys = _savedRates.keys.toList();
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                16,
-                16,
-                MediaQuery.of(ctx).viewInsets.bottom + 16,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    'दुकान की फिक्स रेट लिस्ट (रेट न बोलने पर काम आएगी)',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+          builder: (ctx, setSheetState) {
+            // नाम के हिसाब से उधार व कुल हिसाब जोड़ें
+            final Map nameUdhaarMap = {};
+            final Map nameAllMap = {};
+            double grandUdhaar = 0;
+
+            for (final b in _savedBills) {
+              final sb = b as SavedBill;
+              nameAllMap[sb.customerName] =
+                  ((nameAllMap[sb.customerName] as double?) ?? 0) +
+                      sb.grandTotal;
+              if (sb.isUdhaar) {
+                nameUdhaarMap[sb.customerName] =
+                    ((nameUdhaarMap[sb.customerName] as double?) ?? 0) +
+                        sb.grandTotal;
+                grandUdhaar += sb.grandTotal;
+              }
+            }
+
+            final rateKeys = _savedRates.keys.toList();
+            final customerNames = nameAllMap.keys.toList();
+
+            return DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: 0.82,
+              minChildSize: 0.5,
+              maxChildSize: 0.94,
+              builder: (_, scrollController) {
+                return ListView(
+                  controller: scrollController,
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    14,
+                    16,
+                    MediaQuery.of(ctx).viewInsets.bottom + 24,
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: itemCtrl,
-                          decoration: const InputDecoration(
-                            hintText: 'सामान (जैसे: आम)',
-                            isDense: true,
-                          ),
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade600,
+                          borderRadius: BorderRadius.circular(4),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      SizedBox(
-                        width: 90,
-                        child: TextField(
-                          controller: rateCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            hintText: 'रेट ₹',
-                            isDense: true,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'सेटिंग्स • लिस्ट, सेव बिल व नाम-वार उधारी',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
+                    // 1. आइटम व रेट लिस्ट बनाने की जगह
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF282A2C),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '1. आइटम व रेट लिस्ट (इन्हीं से छंटाई होगी)',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFA8C7FA),
+                            ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton(
-                        onPressed: () async {
-                          final k = itemCtrl.text.trim().toLowerCase();
-                          final v = double.tryParse(rateCtrl.text.trim());
-                          if (k.isNotEmpty && v != null && v > 0) {
-                            _savedRates[k] = v;
-                            itemCtrl.clear();
-                            rateCtrl.clear();
-                            await _saveRatesToDisk();
-                            setModalState(() {});
-                            setState(() {});
-                          }
-                        },
-                        child: const Text('सेव'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 200,
-                    child: ListView.builder(
-                      itemCount: keys.length,
-                      itemBuilder: (_, i) {
-                        final k = keys[i];
-                        return ListTile(
-                          dense: true,
-                          title: Text('$k'),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
+                          const SizedBox(height: 10),
+                          Row(
                             children: [
-                              Text('₹${_savedRates[k]}'),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline, size: 18),
+                              Expanded(
+                                child: TextField(
+                                  controller: itemNameCtrl,
+                                  decoration: const InputDecoration(
+                                    hintText: 'आइटम नाम (जैसे: आम)',
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 86,
+                                child: TextField(
+                                  controller: itemRateCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    hintText: 'रेट ₹',
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton(
                                 onPressed: () async {
-                                  _savedRates.remove(k);
-                                  await _saveRatesToDisk();
-                                  setModalState(() {});
-                                  setState(() {});
+                                  final k = itemNameCtrl.text.trim().toLowerCase();
+                                  final v = double.tryParse(
+                                      itemRateCtrl.text.trim());
+                                  if (k.isNotEmpty && v != null && v > 0) {
+                                    _savedRates[k] = v;
+                                    itemNameCtrl.clear();
+                                    itemRateCtrl.clear();
+                                    await _saveRates();
+                                    setSheetState(() {});
+                                    setState(() {});
+                                  }
                                 },
+                                child: const Text('जोड़ें'),
                               ),
                             ],
                           ),
-                        );
-                      },
+                          const SizedBox(height: 8),
+                          ...rateKeys.map((k) {
+                            return ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text('$k'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '₹${_savedRates[k]}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      size: 18,
+                                    ),
+                                    onPressed: () async {
+                                      _savedRates.remove(k);
+                                      await _saveRates();
+                                      setSheetState(() {});
+                                      setState(() {});
+                                    },
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
-              ),
+
+                    const SizedBox(height: 14),
+
+                    // 2. नाम के हिसाब से उधारी खाता
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF282A2C),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text(
+                                '2. नाम के हिसाब से उधारी खाता',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFFA8C7FA),
+                                ),
+                              ),
+                              Text(
+                                'कुल उधार: ₹${grandUdhaar.toStringAsFixed(0)}',
+                                style: const TextStyle(
+                                  color: Colors.amberAccent,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          if (customerNames.isEmpty)
+                            const Text(
+                              'अभी कोई नाम सेव नहीं है।',
+                              style: TextStyle(color: Colors.grey, fontSize: 12),
+                            )
+                          else
+                            ...customerNames.map((n) {
+                              final due = (nameUdhaarMap[n] as double?) ?? 0;
+                              final tot = (nameAllMap[n] as double?) ?? 0;
+                              return ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  '$n',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  'कुल बिल: ₹${tot.toStringAsFixed(0)}',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                trailing: Text(
+                                  due > 0
+                                      ? 'उधार ₹${due.toStringAsFixed(0)}'
+                                      : 'क्लियर',
+                                  style: TextStyle(
+                                    color: due > 0
+                                        ? Colors.amberAccent
+                                        : Colors.greenAccent,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              );
+                            }),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 14),
+
+                    // 3. कितने बिल सेव हो गए और पूरी लिस्ट
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF282A2C),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '3. सेव हुए बिल (कुल ${_savedBills.length} बिल सेव)',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFA8C7FA),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          if (_savedBills.isEmpty)
+                            const Text(
+                              'कोई बिल सेव नहीं है।',
+                              style: TextStyle(color: Colors.grey, fontSize: 12),
+                            )
+                          else
+                            ...List.generate(_savedBills.length, (i) {
+                              final bill = _savedBills[i] as SavedBill;
+                              return ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  '${bill.customerName} • ₹${bill.grandTotal.toStringAsFixed(0)}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  '${bill.isUdhaar ? "उधार" : "नकद"} • ${bill.items.length} आइटम • ${bill.createdAtText}',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: const Icon(Icons.share, size: 18),
+                                      onPressed: () =>
+                                          Share.share(_formatReceipt(bill)),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.delete_outline,
+                                        size: 18,
+                                      ),
+                                      onPressed: () async {
+                                        _savedBills.removeAt(i);
+                                        await _saveBills();
+                                        setSheetState(() {});
+                                        setState(() {});
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
             );
           },
         );
@@ -683,291 +800,180 @@ class _VoiceBillHomeScreenState extends State {
 
   @override
   Widget build(BuildContext context) {
-    double totalUdhaar = 0;
-    for (final b in _savedBills) {
-      final sb = b as SavedBill;
-      if (sb.isUdhaar) totalUdhaar += sb.grandTotal;
-    }
-
     return Scaffold(
       appBar: AppBar(
-        title: const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'बोलकर बिल बनाओ',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
-            ),
-            Text(
-              'बोलो → कन्फ़र्म करो → WhatsApp शेयर',
-              style: TextStyle(fontSize: 12, color: Colors.greenAccent),
-            ),
-          ],
+        backgroundColor: const Color(0xFF131314),
+        elevation: 0,
+        title: const Text(
+          'Gemini Bill',
+          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 19),
         ),
         actions: [
           IconButton(
-            tooltip: 'दुकान रेट लिस्ट',
-            icon: const Icon(Icons.price_change_outlined),
-            onPressed: _openRateListSheet,
+            tooltip: 'सेटिंग्स (लिस्ट, बिल व उधारी)',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: _openSettingsSheet,
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
+      body: Column(
         children: [
-          // 1. बोलने वाला बड़ा कार्ड
-          Card(
-            color: const Color(0xFF15221C),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                children: [
-                  GestureDetector(
-                    onTap: _toggleMic,
-                    child: CircleAvatar(
-                      radius: 34,
-                      backgroundColor:
-                          _isListening ? Colors.redAccent : Colors.green,
-                      child: Icon(
-                        _isListening ? Icons.stop : Icons.mic,
-                        size: 34,
-                        color: Colors.white,
-                      ),
-                    ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              children: [
+                // Gemini जैसा स्वागत/निर्देश कार्ड
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E1F20),
+                    borderRadius: BorderRadius.circular(20),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _isListening
-                        ? 'सुन रहा हूँ... बोलें: "5 किलो आम 120 रुपये, ग्राहक रमेश उधार"'
-                        : 'माइक दबाकर बोलें (जैसे: 2 किलो सेब 150 रुपये, 3 दर्जन केला 60 रुपये)',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _manualVoiceCtrl,
-                          decoration: const InputDecoration(
-                            hintText: 'या यहाँ बोलकर/लिखकर "बिल में डालें" दबाएँ',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton(
-                        onPressed: () =>
-                            _applyParsedText(_manualVoiceCtrl.text),
-                        child: const Text('बिल में डालें'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          const SizedBox(height: 12),
-
-          // 2. कन्फ़र्मेशन कार्ड (गलती रोकने के लिए सेव से पहले जाँच)
-          Card(
-            color: const Color(0xFF161A24),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'कन्फ़र्मेशन बिल (जाँच कर सेव करें)',
+                      Text(
+                        'क्या हिसाब बनाना है?',
                         style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.greenAccent,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFA8C7FA),
                         ),
                       ),
-                      TextButton.icon(
-                        onPressed: () => _editOrAddItemDialog(),
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('आइटम'),
+                      SizedBox(height: 6),
+                      Text(
+                        'लंबा वाक्य बोलें या लिखें—सेटिंग्स की लिस्ट से आइटम छंटेंगे, सेव रेट से टोटल बनेगा, और नाम के हिसाब से सेव होंगे।',
+                        style: TextStyle(fontSize: 13, color: Colors.white70),
                       ),
                     ],
                   ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _customerCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'ग्राहक का नाम',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      ChoiceChip(
-                        label: Text(_isUdhaar ? 'उधार (बाकी)' : 'नकद'),
-                        selected: _isUdhaar,
-                        selectedColor: Colors.orange.shade800,
-                        onSelected: (v) => setState(() => _isUdhaar = v),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  if (_draftItems.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 14),
-                      child: Text(
-                        'अभी कोई आइटम नहीं जुड़ा है। ऊपर माइक से बोलें या + आइटम दबाएँ।',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.grey, fontSize: 12),
-                      ),
-                    )
-                  else
-                    ...List.generate(_draftItems.length, (idx) {
-                      final it = _draftItems[idx] as BillLineItem;
-                      return ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          '${it.name} (${it.qty} ${it.unit} × ₹${it.rate.toStringAsFixed(0)})',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        subtitle: it.rate <= 0
-                            ? const Text(
-                                'रेट 0 है — टैप करके रेट भरें',
-                                style: TextStyle(
-                                  color: Colors.orangeAccent,
-                                  fontSize: 11,
-                                ),
-                              )
-                            : null,
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
+                ),
+
+                const SizedBox(height: 14),
+
+                if (_draftItems.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E1F20),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
                           children: [
-                            Text(
-                              '₹${it.total.toStringAsFixed(0)}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14,
+                            Expanded(
+                              child: TextField(
+                                controller: _customerNameCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'ग्राहक / व्यक्ति का नाम',
+                                  isDense: true,
+                                ),
                               ),
                             ),
-                            IconButton(
-                              icon: const Icon(Icons.edit, size: 18),
-                              onPressed: () =>
-                                  _editOrAddItemDialog(editIndex: idx),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.close, size: 18),
-                              onPressed: () =>
-                                  setState(() => _draftItems.removeAt(idx)),
+                            const SizedBox(width: 10),
+                            FilterChip(
+                              label: Text(_isUdhaar ? 'उधार' : 'नकद'),
+                              selected: _isUdhaar,
+                              onSelected: (v) => setState(() => _isUdhaar = v),
                             ),
                           ],
                         ),
-                      );
-                    }),
-                  const Divider(),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'कुल योग: ₹${_draftGrandTotal.toStringAsFixed(0)}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 18,
-                          color: Colors.greenAccent,
+                        const SizedBox(height: 10),
+                        ...List.generate(_draftItems.length, (idx) {
+                          final it = _draftItems[idx] as BillLineItem;
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              '${it.name} (${it.qty} ${it.unit} × ₹${it.rate.toStringAsFixed(0)})',
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '₹${it.total.toStringAsFixed(0)}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFFA8C7FA),
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.close, size: 18),
+                                  onPressed: () =>
+                                      setState(() => _draftItems.removeAt(idx)),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                        const Divider(),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'कुल योग: ₹${_draftTotal.toStringAsFixed(0)}',
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            FilledButton.icon(
+                              onPressed: _saveBillByName,
+                              icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                              label: const Text('नाम से सेव करें'),
+                            ),
+                          ],
                         ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          // Gemini जैसा नीचे का गोल-किनारे वाला प्रॉम्प्ट बार + माइक
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
+            color: const Color(0xFF131314),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E1F20),
+                borderRadius: BorderRadius.circular(28),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _promptCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'बोलें या लिखें (जैसे: 2 किलो आम, 3 किलो सेब, नाम रमेश उधार)...',
+                        border: InputBorder.none,
                       ),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.green,
-                          foregroundColor: Colors.white,
-                        ),
-                        onPressed: _confirmAndSaveBill,
-                        icon: const Icon(Icons.check_circle_outline),
-                        label: const Text('ठीक है / बिल सेव करें'),
-                      ),
-                    ],
+                      onSubmitted: _processPrompt,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'माइक से बोलें',
+                    icon: Icon(
+                      _isListening ? Icons.stop_circle : Icons.mic_none,
+                      color: _isListening
+                          ? Colors.redAccent
+                          : const Color(0xFFA8C7FA),
+                    ),
+                    onPressed: _toggleVoice,
+                  ),
+                  IconButton(
+                    tooltip: 'छांटकर बिल बनाएं',
+                    icon: const Icon(Icons.send_rounded, color: Color(0xFFA8C7FA)),
+                    onPressed: () => _processPrompt(_promptCtrl.text),
                   ),
                 ],
               ),
             ),
           ),
-
-          const SizedBox(height: 16),
-
-          // 3. पुराने बिल और उधार खाता
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'बने हुए बिल व खाता',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
-              Text(
-                'कुल उधार: ₹${totalUdhaar.toStringAsFixed(0)}',
-                style: const TextStyle(
-                  color: Colors.orangeAccent,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 13,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (_savedBills.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('अभी तक कोई बिल सेव नहीं हुआ है।'),
-              ),
-            )
-          else
-            ...List.generate(_savedBills.length, (i) {
-              final bill = _savedBills[i] as SavedBill;
-              return Card(
-                color: const Color(0xFF161A24),
-                margin: const EdgeInsets.only(bottom: 8),
-                child: ListTile(
-                  title: Text(
-                    '${bill.customerName}  •  ₹${bill.grandTotal.toStringAsFixed(0)}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  subtitle: Text(
-                    '${bill.isUdhaar ? "उधार (बाकी)" : "नकद"} • ${bill.items.length} आइटम • ${bill.createdAtText}',
-                    style: TextStyle(
-                      color: bill.isUdhaar
-                          ? Colors.orangeAccent
-                          : Colors.greenAccent,
-                      fontSize: 12,
-                    ),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: 'WhatsApp / शेयर',
-                        icon: const Icon(Icons.share, color: Colors.greenAccent),
-                        onPressed: () {
-                          Share.share(_formatBillReceipt(bill));
-                        },
-                      ),
-                      IconButton(
-                        tooltip: 'बिल हटाएँ',
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () async {
-                          setState(() => _savedBills.removeAt(i));
-                          await _saveBillsToDisk();
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }),
         ],
       ),
     );
