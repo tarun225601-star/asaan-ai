@@ -1,5 +1,5 @@
 name: aasan_ai
-description: Bolkar Bill Banao - Voice to Bill and Khata app.
+description: Voice and Camera OCR Bill app with Hindi/English rate list matching and typewriter columns.
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -12,6 +12,8 @@ dependencies:
   speech_to_text: ^7.0.0
   shared_preferences: ^2.3.2
   share_plus: ^10.0.2
+  image_picker: ^1.1.2
+  google_mlkit_text_recognition: ^0.12.0
 
 dev_dependencies:
   flutter_test:
