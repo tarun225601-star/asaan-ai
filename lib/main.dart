@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,11 +11,11 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const AasanOcrBillApp());
+  runApp(const AasanVisionBillApp());
 }
 
-class AasanOcrBillApp extends StatelessWidget {
-  const AasanOcrBillApp({super.key});
+class AasanVisionBillApp extends StatelessWidget {
+  const AasanVisionBillApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -29,7 +29,7 @@ class AasanOcrBillApp extends StatelessWidget {
         ),
         scaffoldBackgroundColor: const Color(0xFF0B0F0D),
       ),
-      home: const AasanOcrBillScreen(),
+      home: const AasanVisionBillScreen(),
     );
   }
 }
@@ -333,24 +333,24 @@ class RateListBillExtractor {
   }
 }
 
-class AasanOcrBillScreen extends StatefulWidget {
-  const AasanOcrBillScreen({super.key});
+class AasanVisionBillScreen extends StatefulWidget {
+  const AasanVisionBillScreen({super.key});
 
   @override
   State createState() {
-    return _AasanOcrBillScreenState();
+    return _AasanVisionBillScreenState();
   }
 }
 
-class _AasanOcrBillScreenState extends State {
-  static const String _billsKey = 'aasan_ocr_bills_v1';
-  static const String _ratesKey = 'aasan_ocr_rates_v1';
+class _AasanVisionBillScreenState extends State {
+  static const String _billsKey = 'aasan_vision_bills_v2';
+  static const String _ratesKey = 'aasan_vision_rates_v2';
+  static const String _apiKeyPref = 'aasan_vision_api_key_v2';
+  static const String _modelPref = 'aasan_vision_model_v2';
+  static const String _langPref = 'aasan_vision_lang_v2';
 
   final stt.SpeechToText _speech = stt.SpeechToText();
   final ImagePicker _picker = ImagePicker();
-  final TextRecognizer _textRecognizer =
-      TextRecognizer(script: TextRecognitionScript.latin);
-
   final TextEditingController _spokenBoxCtrl = TextEditingController();
   final TextEditingController _nameCtrl = TextEditingController(text: 'ग्राहक');
 
@@ -359,6 +359,10 @@ class _AasanOcrBillScreenState extends State {
   bool _soundEnabled = true;
   bool _scanningPhoto = false;
   String? _capturedPhotoPath;
+
+  String _apiKey = '';
+  String _visionModel = 'gemini-3.1-flash-lite';
+  String _outputLang = 'Hindi (हिन्दी)';
 
   bool _speechReady = false;
   bool _isListening = false;
@@ -386,7 +390,6 @@ class _AasanOcrBillScreenState extends State {
   void dispose() {
     _typeTimer?.cancel();
     _speech.stop();
-    _textRecognizer.close();
     _spokenBoxCtrl.dispose();
     _nameCtrl.dispose();
     super.dispose();
@@ -394,6 +397,10 @@ class _AasanOcrBillScreenState extends State {
 
   Future _loadAll() async {
     final prefs = await SharedPreferences.getInstance();
+    _apiKey = prefs.getString(_apiKeyPref) ?? '';
+    _visionModel = prefs.getString(_modelPref) ?? 'gemini-3.1-flash-lite';
+    _outputLang = prefs.getString(_langPref) ?? 'Hindi (हिन्दी)';
+
     final rawBills = prefs.getString(_billsKey);
     if (rawBills != null && rawBills.isNotEmpty) {
       try {
@@ -440,6 +447,13 @@ class _AasanOcrBillScreenState extends State {
     await prefs.setString(_ratesKey, jsonEncode(_savedRates));
   }
 
+  Future _saveVisionSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_apiKeyPref, _apiKey.trim());
+    await prefs.setString(_modelPref, _visionModel.trim());
+    await prefs.setString(_langPref, _outputLang);
+  }
+
   void _playKeyCutSound() {
     if (!_soundEnabled) return;
     SystemSound.play(SystemSoundType.click);
@@ -480,75 +494,211 @@ class _AasanOcrBillScreenState extends State {
     );
   }
 
-  Future _scanHandwrittenBillFromCamera() async {
+  Future _scanBillWithVisionAI() async {
     _playKeyCutSound();
-    setState(() => _scanningPhoto = true);
+    final XFile? photo = await _picker.pickImage(
+      source: ImageSource.camera,
+      imageQuality: 80,
+      maxWidth: 1280,
+    );
+    if (photo == null) return;
 
-    try {
-      final XFile? photo = await _picker.pickImage(
-        source: ImageSource.camera,
-        imageQuality: 85,
-      );
-      if (photo == null) {
-        if (mounted) setState(() => _scanningPhoto = false);
-        return;
-      }
+    setState(() {
+      _capturedPhotoPath = photo.path;
+      _scanningPhoto = true;
+    });
 
-      final inputImage = InputImage.fromFilePath(photo.path);
-      final recognized = await _textRecognizer.processImage(inputImage);
-      final ocrText = recognized.text.trim();
+    final cleanKey = _apiKey.trim();
+    final cleanModel = _visionModel.trim().isEmpty
+        ? 'gemini-3.1-flash-lite'
+        : _visionModel.trim();
 
-      if (mounted) {
-        setState(() {
-          _scanningPhoto = false;
-          _capturedPhotoPath = photo.path;
-          if (ocrText.isNotEmpty) {
-            _spokenBoxCtrl.text = ocrText;
-          }
-        });
-      }
-
-      if (ocrText.isEmpty) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('फ़ोटो में टेक्स्ट साफ़ नहीं पढ़ा गया—दोबारा साफ़ फ़ोटो लें।'),
-          ),
-        );
-        return;
-      }
-
-      _startTypewriterBill(ocrText);
-    } catch (e) {
-      if (mounted) setState(() => _scanningPhoto = false);
+    if (cleanKey.isEmpty) {
+      setState(() => _scanningPhoto = false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('OCR में दिक्कत आई: $e')),
-      );
-    }
-  }
-
-  void _startTypewriterBill(String text) {
-    final clean = text.trim();
-    if (clean.isEmpty) return;
-
-    _typeTimer?.cancel();
-    final parsed = RateListBillExtractor.extractFromText(clean, _savedRates);
-    final found = parsed['items'] as List;
-
-    if (found.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('लिस्ट का आइटम नहीं मिला—सेटिंग्स से हिंदी या इंग्लिश में आइटम जोड़ें।'),
+          content: Text(
+            'सेटिंग्स में पहले Google AI Studio (AIza...) या Groq (gsk_...) API Key डालें।',
+          ),
         ),
       );
       return;
     }
 
+    try {
+      final bytes = await File(photo.path).readAsBytes();
+      final b64 = base64Encode(bytes);
+
+      final ratesSummary = _savedRates.entries
+          .map((e) => '${e.key}: ₹${e.value}')
+          .join(', ');
+
+      final prompt =
+          'Read this handwritten or printed shop bill image carefully. '
+          'Translate and output ALL item names and units in $_outputLang. '
+          'If a rate is written in the image use it; otherwise use matching rate from this rate list: [$ratesSummary]. '
+          'Return ONLY valid JSON with no markdown, in this exact format: '
+          '{"customerName":"ग्राहक","isUdhaar":false,"items":[{"name":"आइटम","qty":1,"unit":"किलो","rate":100}]}';
+
+      String rawContent = '';
+      final bool isGroqOrOpenAi = cleanKey.startsWith('gsk_') ||
+          cleanModel.contains('/') ||
+          cleanModel.startsWith('qwen');
+
+      if (!isGroqOrOpenAi) {
+        final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=$cleanKey',
+        );
+        final response = await http.post(
+          uri,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'contents': [
+              {
+                'parts': [
+                  {'text': prompt},
+                  {
+                    'inline_data': {
+                      'mime_type': 'image/jpeg',
+                      'data': b64,
+                    }
+                  }
+                ]
+              }
+            ],
+            'generationConfig': {
+              'temperature': 0.1,
+            }
+          }),
+        );
+
+        if (response.statusCode != 200) {
+          throw Exception('Gemini API ${response.statusCode}: ${response.body}');
+        }
+
+        final decoded = jsonDecode(response.body) as Map;
+        final candidates = decoded['candidates'] as List;
+        final contentMap = (candidates.first as Map)['content'] as Map;
+        final parts = contentMap['parts'] as List;
+        rawContent = ((parts.first as Map)['text'] as String? ?? '').trim();
+      } else {
+        final response = await http.post(
+          Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $cleanKey',
+          },
+          body: jsonEncode({
+            'model': cleanModel,
+            'temperature': 0.1,
+            'messages': [
+              {
+                'role': 'user',
+                'content': [
+                  {'type': 'text', 'text': prompt},
+                  {
+                    'type': 'image_url',
+                    'image_url': {'url': 'data:image/jpeg;base64,$b64'}
+                  }
+                ]
+              }
+            ]
+          }),
+        );
+
+        if (response.statusCode != 200) {
+          throw Exception('Groq API ${response.statusCode}: ${response.body}');
+        }
+
+        final decoded = jsonDecode(response.body) as Map;
+        final choices = decoded['choices'] as List;
+        final msg = (choices.first as Map)['message'] as Map;
+        rawContent = (msg['content'] as String? ?? '').trim();
+      }
+
+      rawContent = rawContent
+          .replaceAll('```json', '')
+          .replaceAll('```', '')
+          .trim();
+
+      final startBrace = rawContent.indexOf('{');
+      final endBrace = rawContent.lastIndexOf('}');
+      if (startBrace != -1 && endBrace > startBrace) {
+        rawContent = rawContent.substring(startBrace, endBrace + 1);
+      }
+
+      final billJson = jsonDecode(rawContent) as Map;
+      final rawItems = billJson['items'] as List? ?? [];
+      final List parsedItems = [];
+
+      for (final raw in rawItems) {
+        final m = raw as Map;
+        final String itemName = (m['name'] as String? ?? 'सामान').trim();
+        final double qty = (m['qty'] as num? ?? 1).toDouble();
+        final String unit = (m['unit'] as String? ?? 'किलो').trim();
+        double rate = (m['rate'] as num? ?? 0).toDouble();
+
+        if (rate <= 0) {
+          _savedRates.forEach((k, v) {
+            if (k.toString().toLowerCase() == itemName.toLowerCase()) {
+              rate = (v as num).toDouble();
+            }
+          });
+        }
+
+        parsedItems.add(
+          BillLineItem(
+            name: itemName,
+            qty: qty <= 0 ? 1 : qty,
+            unit: unit.isEmpty ? 'किलो' : unit,
+            rate: rate,
+          ),
+        );
+      }
+
+      if (mounted) {
+        setState(() => _scanningPhoto = false);
+      }
+
+      if (parsedItems.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('फ़ोटो से आइटम समझ नहीं आए—साफ़ फ़ोटो लें।'),
+          ),
+        );
+        return;
+      }
+
+      _spokenBoxCtrl.text = parsedItems
+          .map((e) => '${(e as BillLineItem).qty} ${e.name}')
+          .join(', ');
+
+      _playItemsWithTypewriter(
+        customerName: (billJson['customerName'] as String? ?? 'ग्राहक').trim(),
+        isUdhaar: billJson['isUdhaar'] as bool? ?? false,
+        items: parsedItems,
+      );
+    } catch (e) {
+      if (mounted) setState(() => _scanningPhoto = false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Vision AI एरर: $e')),
+      );
+    }
+  }
+
+  void _playItemsWithTypewriter({
+    required String customerName,
+    required bool isUdhaar,
+    required List items,
+  }) {
+    _typeTimer?.cancel();
     setState(() {
-      _nameCtrl.text = parsed['customerName'] as String;
-      _isUdhaar = parsed['isUdhaar'] as bool;
-      _fullParsedItems = found;
+      _nameCtrl.text = customerName.isEmpty ? 'ग्राहक' : customerName;
+      _isUdhaar = isUdhaar;
+      _fullParsedItems = items;
       _visibleBillItems = [];
       _isTypingBill = true;
     });
@@ -571,6 +721,29 @@ class _AasanOcrBillScreenState extends State {
         setState(() => _isTypingBill = false);
       }
     });
+  }
+
+  void _startTypewriterBill(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+
+    final parsed = RateListBillExtractor.extractFromText(clean, _savedRates);
+    final found = parsed['items'] as List;
+
+    if (found.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('लिस्ट का आइटम नहीं मिला—सेटिंग्स से हिंदी या इंग्लिश में आइटम जोड़ें।'),
+        ),
+      );
+      return;
+    }
+
+    _playItemsWithTypewriter(
+      customerName: parsed['customerName'] as String,
+      isUdhaar: parsed['isUdhaar'] as bool,
+      items: found,
+    );
   }
 
   double get _visibleGrandTotal {
@@ -650,6 +823,25 @@ class _AasanOcrBillScreenState extends State {
   void _openSimpleSettingsSheet() {
     final itemCtrl = TextEditingController();
     final rateCtrl = TextEditingController();
+    final apiKeyCtrl = TextEditingController(text: _apiKey);
+    final modelCtrl = TextEditingController(text: _visionModel);
+
+    const List activeModels = [
+      'gemini-3.1-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'qwen/qwen3.8-27b',
+    ];
+
+    const List langs = [
+      'Hindi (हिन्दी)',
+      'English',
+      'Hinglish',
+      'Punjabi (ਪੰਜਾਬੀ)',
+      'Gujarati (ગુજરાતી)',
+      'Marathi (मराठी)',
+      'Bengali (বাংলা)',
+    ];
 
     showModalBottomSheet(
       context: context,
@@ -683,9 +875,9 @@ class _AasanOcrBillScreenState extends State {
 
             return DraggableScrollableSheet(
               expand: false,
-              initialChildSize: 0.84,
+              initialChildSize: 0.88,
               minChildSize: 0.5,
-              maxChildSize: 0.95,
+              maxChildSize: 0.96,
               builder: (_, sc) {
                 return ListView(
                   controller: sc,
@@ -697,10 +889,124 @@ class _AasanOcrBillScreenState extends State {
                   ),
                   children: [
                     const Text(
-                      'सेटिंग्स • लिस्ट, बिल व उधारी',
+                      'सेटिंग्स • मॉडल, भाषा, लिस्ट व उधारी',
                       style: TextStyle(
-                        fontSize: 22,
+                        fontSize: 20,
                         fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF212924),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'फ़ोटो बिल AI (Gemini 3.1 Flash-Lite / Groq)',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.amberAccent,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: apiKeyCtrl,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                              labelText: 'API Key (AIza... या gsk_...)',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: modelCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Model ID (लिखकर भी डाल सकते हैं)',
+                              hintText: 'gemini-3.1-flash-lite',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'चालू मॉडल (टच करके चुनें):',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.greenAccent,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: activeModels.map((m) {
+                              final mStr = m.toString();
+                              final selected = modelCtrl.text.trim() == mStr;
+                              return ActionChip(
+                                backgroundColor: selected
+                                    ? Colors.green.shade800
+                                    : const Color(0xFF171C19),
+                                label: Text(
+                                  mStr,
+                                  style: const TextStyle(fontSize: 13),
+                                ),
+                                onPressed: () {
+                                  modelCtrl.text = mStr;
+                                  setSheetState(() {});
+                                },
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 10),
+                          DropdownButtonFormField(
+                            value: langs.contains(_outputLang)
+                                ? _outputLang
+                                : langs.first,
+                            decoration: const InputDecoration(
+                              labelText: 'बिल की भाषा (Output Language)',
+                              border: OutlineInputBorder(),
+                            ),
+                            items: langs.map((l) {
+                              return DropdownMenuItem(
+                                value: l.toString(),
+                                child: Text(l.toString()),
+                              );
+                            }).toList(),
+                            onChanged: (val) {
+                              if (val != null) {
+                                setState(() => _outputLang = val.toString());
+                                setSheetState(() {});
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton(
+                              onPressed: () async {
+                                _apiKey = apiKeyCtrl.text.trim();
+                                _visionModel = modelCtrl.text.trim().isEmpty
+                                    ? 'gemini-3.1-flash-lite'
+                                    : modelCtrl.text.trim();
+                                await _saveVisionSettings();
+                                setState(() {});
+                                if (!ctx.mounted) return;
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'सेव हो गया: $_visionModel ($_outputLang)',
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: const Text('AI व भाषा सेटिंग सेव करें'),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -960,7 +1266,7 @@ class _AasanOcrBillScreenState extends State {
         ),
         actions: [
           IconButton(
-            tooltip: 'पेन बिल फ़ोटो OCR',
+            tooltip: 'पेन बिल फ़ोटो स्कैन',
             icon: _scanningPhoto
                 ? const SizedBox(
                     width: 22,
@@ -972,7 +1278,7 @@ class _AasanOcrBillScreenState extends State {
                     size: 26,
                     color: Colors.amberAccent,
                   ),
-            onPressed: _scanningPhoto ? null : _scanHandwrittenBillFromCamera,
+            onPressed: _scanningPhoto ? null : _scanBillWithVisionAI,
           ),
           IconButton(
             tooltip: 'कट-कट आवाज़ चालू/बंद',
@@ -1035,7 +1341,7 @@ class _AasanOcrBillScreenState extends State {
                     ),
                     const SizedBox(width: 22),
                     GestureDetector(
-                      onTap: _scanningPhoto ? null : _scanHandwrittenBillFromCamera,
+                      onTap: _scanningPhoto ? null : _scanBillWithVisionAI,
                       child: const CircleAvatar(
                         radius: 40,
                         backgroundColor: Color(0xFF28362E),
@@ -1051,7 +1357,7 @@ class _AasanOcrBillScreenState extends State {
                 const SizedBox(height: 10),
                 Text(
                   _scanningPhoto
-                      ? 'फ़ोटो पढ़ रहा हूँ...'
+                      ? '$_visionModel फ़ोटो पढ़ रहा है...'
                       : _isListening
                           ? 'बोलो... मैं सुन रहा हूँ'
                           : 'बोलो या पेन बिल की फ़ोटो खींचो',
@@ -1063,10 +1369,10 @@ class _AasanOcrBillScreenState extends State {
                   ),
                 ),
                 const SizedBox(height: 4),
-                const Text(
-                  'जैसे: 5 किलो प्याज या 5 kg onion',
+                Text(
+                  'मॉडल: $_visionModel • भाषा: $_outputLang',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 15, color: Colors.greenAccent),
+                  style: const TextStyle(fontSize: 13, color: Colors.greenAccent),
                 ),
                 if (_capturedPhotoPath != null) ...[
                   const SizedBox(height: 12),
