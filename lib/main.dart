@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_mlkit_object_detection/google_mlkit_object_detection.dart';
 import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
-import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -34,7 +33,7 @@ class OfflineAutoVaultApp extends StatelessWidget {
 }
 
 enum AutoListType {
-  documents('डॉक्यूमेंट्स', 'ML OCR से पहचाने गए कागज़/बिल/कार्ड'),
+  documents('डॉक्यूमेंट्स', 'बिल, रसीद, कार्ड व डॉक्यूमेंट फ़ोटो'),
   weddingPhotos('शादी के फ़ोटो', 'ML Pose / समारोह / शादी के फ़ोटो'),
   normalPhotos('साधारण फ़ोटो', 'ML Object / सामान्य तस्वीरें'),
   videos('वीडियो', 'चुने गए सभी वीडियो');
@@ -90,9 +89,6 @@ class VaultMediaItem {
 }
 
 class RealOfflineMlEngine {
-  static final TextRecognizer _textRecognizer =
-      TextRecognizer(script: TextRecognitionScript.latin);
-
   static final ObjectDetector _objectDetector = ObjectDetector(
     options: ObjectDetectorOptions(
       mode: DetectionMode.single,
@@ -120,21 +116,12 @@ class RealOfflineMlEngine {
 
   static Future processPhoto({
     required String filePath,
-    required bool ocrOn,
     required bool objOn,
     required bool poseOn,
   }) async {
     final inputImage = InputImage.fromFilePath(filePath);
-    String extractedText = '';
     String objLabel = '';
     int poseCount = 0;
-
-    if (ocrOn) {
-      try {
-        final res = await _textRecognizer.processImage(inputImage);
-        extractedText = res.text.trim();
-      } catch (_) {}
-    }
 
     if (objOn) {
       try {
@@ -161,29 +148,22 @@ class RealOfflineMlEngine {
       } catch (_) {}
     }
 
-    final lowerText = extractedText.toLowerCase();
     final lowerPath = filePath.toLowerCase();
+    final lowerObj = objLabel.toLowerCase();
 
-    final hasDocWords = lowerText.contains('pan') ||
-        lowerText.contains('income tax') ||
-        lowerText.contains('aadhaar') ||
-        lowerText.contains('aadhar') ||
-        lowerText.contains('invoice') ||
-        lowerText.contains('gst') ||
-        lowerText.contains('bill') ||
-        lowerText.contains('receipt') ||
-        lowerText.contains('marksheet') ||
-        lowerText.contains('certificate') ||
-        lowerText.contains('roll') ||
-        lowerText.contains('बिल') ||
-        lowerText.contains('रसीद') ||
-        lowerText.contains('मार्कशीट') ||
-        lowerText.contains('जन्म');
-
-    if (hasDocWords || extractedText.length >= 25) {
+    if (lowerPath.contains('doc') ||
+        lowerPath.contains('bill') ||
+        lowerPath.contains('scan') ||
+        lowerPath.contains('receipt') ||
+        lowerPath.contains('id') ||
+        lowerObj.contains('paper') ||
+        lowerObj.contains('book') ||
+        lowerObj.contains('document')) {
       return {
         'listType': AutoListType.documents,
-        'tag': 'ML OCR • डॉक्यूमेंट',
+        'tag': objLabel.isNotEmpty
+            ? 'ML Obj: $objLabel • डॉक्यूमेंट'
+            : 'ऑटो • डॉक्यूमेंट',
       };
     }
 
@@ -220,7 +200,6 @@ class RealOfflineMlEngine {
   }
 
   static Future close() async {
-    await _textRecognizer.close();
     await _objectDetector.close();
     await _poseDetector.close();
   }
@@ -236,14 +215,12 @@ class AutoVaultHomeScreen extends StatefulWidget {
 }
 
 class _AutoVaultHomeScreenState extends State {
-  static const String _itemsKey = 'compat_ml_vault_items_v1';
-  static const String _ocrKey = 'compat_ml_ocr_v1';
-  static const String _objKey = 'compat_ml_obj_v1';
-  static const String _poseKey = 'compat_ml_pose_v1';
+  static const String _itemsKey = 'stable_ml_vault_items_v1';
+  static const String _objKey = 'stable_ml_obj_v1';
+  static const String _poseKey = 'stable_ml_pose_v1';
 
   final ImagePicker _picker = ImagePicker();
 
-  bool _ocrEnabled = true;
   bool _objEnabled = true;
   bool _poseEnabled = true;
 
@@ -265,7 +242,6 @@ class _AutoVaultHomeScreenState extends State {
 
   Future _loadData() async {
     final prefs = await SharedPreferences.getInstance();
-    _ocrEnabled = prefs.getBool(_ocrKey) ?? true;
     _objEnabled = prefs.getBool(_objKey) ?? true;
     _poseEnabled = prefs.getBool(_poseKey) ?? true;
 
@@ -283,7 +259,6 @@ class _AutoVaultHomeScreenState extends State {
 
   Future _saveSwitches() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_ocrKey, _ocrEnabled);
     await prefs.setBool(_objKey, _objEnabled);
     await prefs.setBool(_poseKey, _poseEnabled);
   }
@@ -321,7 +296,6 @@ class _AutoVaultHomeScreenState extends State {
         } else {
           final res = await RealOfflineMlEngine.processPhoto(
             filePath: path,
-            ocrOn: _ocrEnabled,
             objOn: _objEnabled,
             poseOn: _poseEnabled,
           );
@@ -420,7 +394,7 @@ class _AutoVaultHomeScreenState extends State {
               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
             ),
             Text(
-              '100% ऑफ़लाइन • OCR + Object + Pose',
+              '100% ऑफ़लाइन • Object + Pose Auto List',
               style: TextStyle(fontSize: 12, color: Colors.purpleAccent),
             ),
           ],
@@ -457,15 +431,6 @@ class _AutoVaultHomeScreenState extends State {
                   color: const Color(0xFF171929),
                   child: Column(
                     children: [
-                      SwitchListTile(
-                        title: const Text('ML Kit Text Recognition (OCR)'),
-                        value: _ocrEnabled,
-                        onChanged: (v) async {
-                          setState(() => _ocrEnabled = v);
-                          await _saveSwitches();
-                        },
-                      ),
-                      const Divider(height: 1),
                       SwitchListTile(
                         title: const Text('ML Kit Object Detection'),
                         value: _objEnabled,
