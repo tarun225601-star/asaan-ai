@@ -1,5 +1,5 @@
 name: aasan_ai
-description: Trap-breaker short trick study app independent of Gemini.
+description: Study short trick app with Gemini chat, voice input, photo trick, and voice read-aloud.
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -13,6 +13,8 @@ dependencies:
   share_plus: ^10.0.2
   image_picker: ^1.1.2
   http: ^1.2.2
+  speech_to_text: ^7.0.0
+  flutter_tts: ^4.0.2
 
 dev_dependencies:
   flutter_test:
