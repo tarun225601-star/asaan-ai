@@ -254,24 +254,25 @@ class RateListBillExtractor {
       });
 
       for (final token in variants) {
+        final String tokStr = token.toString();
         int searchStart = 0;
         while (searchStart < cleaned.length) {
-          final foundIdx = cleaned.indexOf(token, searchStart);
+          final int foundIdx = cleaned.indexOf(tokStr, searchStart);
           if (foundIdx == -1) break;
           matches.add({
             'name': savedName,
-            'tokenLen': token.length,
+            'tokenLen': tokStr.length,
             'rate': (rateVal as num).toDouble(),
             'pos': foundIdx,
           });
-          searchStart = foundIdx + token.length;
+          searchStart = (foundIdx + tokStr.length).toInt();
         }
       }
     });
 
     matches.sort((a, b) {
-      final pa = (a as Map)['pos'] as int;
-      final pb = (b as Map)['pos'] as int;
+      final int pa = ((a as Map)['pos'] as num).toInt();
+      final int pb = ((b as Map)['pos'] as num).toInt();
       return pa.compareTo(pb);
     });
 
@@ -280,18 +281,18 @@ class RateListBillExtractor {
     for (int i = 0; i < matches.length; i++) {
       final m = matches[i] as Map;
       final String itemName = m['name'] as String;
-      final int tokenLen = m['tokenLen'] as int;
-      final double savedRate = m['rate'] as double;
-      final int pos = m['pos'] as int;
+      final int tokenLen = (m['tokenLen'] as num).toInt();
+      final double savedRate = (m['rate'] as num).toDouble();
+      final int pos = (m['pos'] as num).toInt();
 
       final int prevEnd = i == 0
           ? 0
-          : ((matches[i - 1] as Map)['pos'] as int) +
-              ((matches[i - 1] as Map)['tokenLen'] as int);
+          : (((matches[i - 1] as Map)['pos'] as num).toInt() +
+              ((matches[i - 1] as Map)['tokenLen'] as num).toInt());
       final String beforeSlice = cleaned.substring(prevEnd, pos);
 
       final int nextStart = i + 1 < matches.length
-          ? ((matches[i + 1] as Map)['pos'] as int)
+          ? ((matches[i + 1] as Map)['pos'] as num).toInt()
           : cleaned.length;
       final String afterSlice = cleaned.substring(pos + tokenLen, nextStart);
 
