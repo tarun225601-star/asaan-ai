@@ -1,23 +1,26 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const TypewriterBillApp());
+  runApp(const AasanOcrBillApp());
 }
 
-class TypewriterBillApp extends StatelessWidget {
-  const TypewriterBillApp({super.key});
+class AasanOcrBillApp extends StatelessWidget {
+  const AasanOcrBillApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'बोलकर बिल बनाओ',
+      title: 'बिल बनाओ',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         colorScheme: ColorScheme.fromSeed(
@@ -26,7 +29,7 @@ class TypewriterBillApp extends StatelessWidget {
         ),
         scaffoldBackgroundColor: const Color(0xFF0B0F0D),
       ),
-      home: const TypewriterBillScreen(),
+      home: const AasanOcrBillScreen(),
     );
   }
 }
@@ -109,6 +112,57 @@ class SavedBill {
 }
 
 class RateListBillExtractor {
+  static const Map _wordAliases = {
+    'प्याज': 'pyaj',
+    'प्याज़': 'pyaj',
+    'onion': 'pyaj',
+    'onions': 'pyaj',
+    'pyaj': 'pyaj',
+    'आलू': 'aloo',
+    'potato': 'aloo',
+    'potatoes': 'aloo',
+    'aloo': 'aloo',
+    'आम': 'aam',
+    'mango': 'aam',
+    'mangoes': 'aam',
+    'aam': 'aam',
+    'सेब': 'seb',
+    'apple': 'seb',
+    'apples': 'seb',
+    'seb': 'seb',
+    'केला': 'kela',
+    'banana': 'kela',
+    'bananas': 'kela',
+    'kela': 'kela',
+    'संतरा': 'santra',
+    'orange': 'santra',
+    'oranges': 'santra',
+    'santra': 'santra',
+    'अंगूर': 'angoor',
+    'grapes': 'angoor',
+    'grape': 'angoor',
+    'angoor': 'angoor',
+    'अनार': 'anar',
+    'pomegranate': 'anar',
+    'anar': 'anar',
+    'टमाटर': 'tamatar',
+    'tomato': 'tamatar',
+    'tomatoes': 'tamatar',
+    'tamatar': 'tamatar',
+    'मिर्च': 'mirch',
+    'chilli': 'mirch',
+    'chili': 'mirch',
+    'mirch': 'mirch',
+    'धनिया': 'dhaniya',
+    'coriander': 'dhaniya',
+    'dhaniya': 'dhaniya',
+  };
+
+  static String _canonical(String word) {
+    final clean = word.toLowerCase().trim();
+    return (_wordAliases[clean] as String?) ?? clean;
+  }
+
   static String _normalizeNumbers(String input) {
     String text = input.toLowerCase();
     const Map wordNums = {
@@ -165,8 +219,8 @@ class RateListBillExtractor {
     return 'किलो';
   }
 
-  static Map extractFromLongSpeech(String rawSpeech, Map savedRates) {
-    final cleaned = _normalizeNumbers(rawSpeech);
+  static Map extractFromText(String rawInput, Map savedRates) {
+    final cleaned = _normalizeNumbers(rawInput);
     bool isUdhaar = cleaned.contains('उधार') ||
         cleaned.contains('बाकी') ||
         cleaned.contains('udhar') ||
@@ -183,19 +237,35 @@ class RateListBillExtractor {
 
     final List matches = [];
     savedRates.forEach((key, rateVal) {
-      final itemKey = key.toString().toLowerCase().trim();
-      if (itemKey.isEmpty) return;
+      final savedName = key.toString().trim();
+      final savedLower = savedName.toLowerCase();
+      if (savedLower.isEmpty) return;
 
-      int searchStart = 0;
-      while (searchStart < cleaned.length) {
-        final foundIdx = cleaned.indexOf(itemKey, searchStart);
-        if (foundIdx == -1) break;
-        matches.add({
-          'name': itemKey,
-          'rate': (rateVal as num).toDouble(),
-          'pos': foundIdx,
-        });
-        searchStart = foundIdx + itemKey.length;
+      final canonKey = _canonical(savedLower);
+      final List variants = [savedLower];
+
+      if (_wordAliases.containsKey(savedLower)) {
+        variants.add(savedLower);
+      }
+      _wordAliases.forEach((aliasWord, canonTarget) {
+        if (canonTarget == canonKey && !variants.contains(aliasWord)) {
+          variants.add(aliasWord.toString());
+        }
+      });
+
+      for (final token in variants) {
+        int searchStart = 0;
+        while (searchStart < cleaned.length) {
+          final foundIdx = cleaned.indexOf(token, searchStart);
+          if (foundIdx == -1) break;
+          matches.add({
+            'name': savedName,
+            'tokenLen': token.length,
+            'rate': (rateVal as num).toDouble(),
+            'pos': foundIdx,
+          });
+          searchStart = foundIdx + token.length;
+        }
       }
     });
 
@@ -210,20 +280,20 @@ class RateListBillExtractor {
     for (int i = 0; i < matches.length; i++) {
       final m = matches[i] as Map;
       final String itemName = m['name'] as String;
+      final int tokenLen = m['tokenLen'] as int;
       final double savedRate = m['rate'] as double;
       final int pos = m['pos'] as int;
 
       final int prevEnd = i == 0
           ? 0
           : ((matches[i - 1] as Map)['pos'] as int) +
-              ((matches[i - 1] as Map)['name'] as String).length;
+              ((matches[i - 1] as Map)['tokenLen'] as int);
       final String beforeSlice = cleaned.substring(prevEnd, pos);
 
       final int nextStart = i + 1 < matches.length
           ? ((matches[i + 1] as Map)['pos'] as int)
           : cleaned.length;
-      final String afterSlice =
-          cleaned.substring(pos + itemName.length, nextStart);
+      final String afterSlice = cleaned.substring(pos + tokenLen, nextStart);
 
       double qty = 1.0;
       String unit = 'किलो';
@@ -262,26 +332,32 @@ class RateListBillExtractor {
   }
 }
 
-class TypewriterBillScreen extends StatefulWidget {
-  const TypewriterBillScreen({super.key});
+class AasanOcrBillScreen extends StatefulWidget {
+  const AasanOcrBillScreen({super.key});
 
   @override
   State createState() {
-    return _TypewriterBillScreenState();
+    return _AasanOcrBillScreenState();
   }
 }
 
-class _TypewriterBillScreenState extends State {
-  static const String _billsKey = 'typewriter_bills_v1';
-  static const String _ratesKey = 'typewriter_rates_v1';
+class _AasanOcrBillScreenState extends State {
+  static const String _billsKey = 'aasan_ocr_bills_v1';
+  static const String _ratesKey = 'aasan_ocr_rates_v1';
 
   final stt.SpeechToText _speech = stt.SpeechToText();
+  final ImagePicker _picker = ImagePicker();
+  final TextRecognizer _textRecognizer =
+      TextRecognizer(script: TextRecognitionScript.latin);
+
   final TextEditingController _spokenBoxCtrl = TextEditingController();
   final TextEditingController _nameCtrl = TextEditingController(text: 'ग्राहक');
 
   Timer? _typeTimer;
   bool _isTypingBill = false;
   bool _soundEnabled = true;
+  bool _scanningPhoto = false;
+  String? _capturedPhotoPath;
 
   bool _speechReady = false;
   bool _isListening = false;
@@ -309,6 +385,7 @@ class _TypewriterBillScreenState extends State {
   void dispose() {
     _typeTimer?.cancel();
     _speech.stop();
+    _textRecognizer.close();
     _spokenBoxCtrl.dispose();
     _nameCtrl.dispose();
     super.dispose();
@@ -362,7 +439,6 @@ class _TypewriterBillScreenState extends State {
     await prefs.setString(_ratesKey, jsonEncode(_savedRates));
   }
 
-  /// कंप्यूटर टाइपिंग जैसी हल्की "कट-कट" आवाज़ व क्लिक
   void _playKeyCutSound() {
     if (!_soundEnabled) return;
     SystemSound.play(SystemSoundType.click);
@@ -403,19 +479,66 @@ class _TypewriterBillScreenState extends State {
     );
   }
 
-  /// बिल को कॉलम-बाय-कॉलम "कट-कट" टाइपिंग स्टाइल में लिखना
+  Future _scanHandwrittenBillFromCamera() async {
+    _playKeyCutSound();
+    setState(() => _scanningPhoto = true);
+
+    try {
+      final XFile? photo = await _picker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 85,
+      );
+      if (photo == null) {
+        if (mounted) setState(() => _scanningPhoto = false);
+        return;
+      }
+
+      final inputImage = InputImage.fromFilePath(photo.path);
+      final recognized = await _textRecognizer.processImage(inputImage);
+      final ocrText = recognized.text.trim();
+
+      if (mounted) {
+        setState(() {
+          _scanningPhoto = false;
+          _capturedPhotoPath = photo.path;
+          if (ocrText.isNotEmpty) {
+            _spokenBoxCtrl.text = ocrText;
+          }
+        });
+      }
+
+      if (ocrText.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('फ़ोटो में टेक्स्ट साफ़ नहीं पढ़ा गया—दोबारा साफ़ फ़ोटो लें।'),
+          ),
+        );
+        return;
+      }
+
+      _startTypewriterBill(ocrText);
+    } catch (e) {
+      if (mounted) setState(() => _scanningPhoto = false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('OCR में दिक्कत आई: $e')),
+      );
+    }
+  }
+
   void _startTypewriterBill(String text) {
     final clean = text.trim();
     if (clean.isEmpty) return;
 
     _typeTimer?.cancel();
-    final parsed = RateListBillExtractor.extractFromLongSpeech(clean, _savedRates);
+    final parsed = RateListBillExtractor.extractFromText(clean, _savedRates);
     final found = parsed['items'] as List;
 
     if (found.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('लिस्ट का आइटम नहीं मिला—सेटिंग्स से आइटम व रेट जोड़ें।'),
+          content: Text('लिस्ट का आइटम नहीं मिला—सेटिंग्स से हिंदी या इंग्लिश में आइटम जोड़ें।'),
         ),
       );
       return;
@@ -462,7 +585,7 @@ class _TypewriterBillScreenState extends State {
     sb.writeln('🧾 *बिल*');
     sb.writeln('नाम: ${bill.customerName}');
     sb.writeln('हिसाब: ${bill.isUdhaar ? "उधार" : "नकद"}');
-    sb.writeln('सामान | मात्रा | रेट | प्राइस');
+    sb.writeln('आइटम नेम | मात्रा | रेट | प्राइस');
     sb.writeln('------------------------------');
     for (int i = 0; i < bill.items.length; i++) {
       final it = bill.items[i] as BillLineItem;
@@ -471,14 +594,14 @@ class _TypewriterBillScreenState extends State {
       );
     }
     sb.writeln('------------------------------');
-    sb.writeln('*कुल योग: ₹${bill.grandTotal.toStringAsFixed(0)}*');
+    sb.writeln('*टोटल: ₹${bill.grandTotal.toStringAsFixed(0)}*');
     return sb.toString();
   }
 
   Future _saveBillNow() async {
     if (_visibleBillItems.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('पहले बोलकर बिल बनाएं।')),
+        const SnackBar(content: Text('पहले बिल बनाएं।')),
       );
       return;
     }
@@ -507,6 +630,7 @@ class _TypewriterBillScreenState extends State {
       _fullParsedItems.clear();
       _isTypingBill = false;
       _spokenBoxCtrl.clear();
+      _capturedPhotoPath = null;
       _isUdhaar = false;
     });
 
@@ -582,7 +706,10 @@ class _TypewriterBillScreenState extends State {
                     SwitchListTile(
                       title: const Text(
                         'टाइपिंग "कट-कट" आवाज़',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                       value: _soundEnabled,
                       onChanged: (v) {
@@ -591,8 +718,6 @@ class _TypewriterBillScreenState extends State {
                       },
                     ),
                     const SizedBox(height: 10),
-
-                    // आइटम व रेट लिस्ट
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
@@ -603,9 +728,9 @@ class _TypewriterBillScreenState extends State {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'सामान व रेट लिस्ट',
+                            'सामान व रेट (हिंदी या इंग्लिश में जोड़ें)',
                             style: TextStyle(
-                              fontSize: 18,
+                              fontSize: 17,
                               fontWeight: FontWeight.bold,
                               color: Colors.greenAccent,
                             ),
@@ -618,13 +743,13 @@ class _TypewriterBillScreenState extends State {
                                   controller: itemCtrl,
                                   style: const TextStyle(fontSize: 16),
                                   decoration: const InputDecoration(
-                                    hintText: 'सामान (जैसे: आम)',
+                                    hintText: 'प्याज या onion',
                                   ),
                                 ),
                               ),
                               const SizedBox(width: 8),
                               SizedBox(
-                                width: 90,
+                                width: 86,
                                 child: TextField(
                                   controller: rateCtrl,
                                   keyboardType: TextInputType.number,
@@ -637,7 +762,7 @@ class _TypewriterBillScreenState extends State {
                               const SizedBox(width: 8),
                               FilledButton(
                                 onPressed: () async {
-                                  final k = itemCtrl.text.trim().toLowerCase();
+                                  final k = itemCtrl.text.trim();
                                   final v =
                                       double.tryParse(rateCtrl.text.trim());
                                   if (k.isNotEmpty && v != null && v > 0) {
@@ -693,10 +818,7 @@ class _TypewriterBillScreenState extends State {
                         ],
                       ),
                     ),
-
                     const SizedBox(height: 14),
-
-                    // नाम के हिसाब से उधारी
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
@@ -753,10 +875,7 @@ class _TypewriterBillScreenState extends State {
                         ],
                       ),
                     ),
-
                     const SizedBox(height: 14),
-
-                    // सेव बिल की गिनती और लिस्ट
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
@@ -792,7 +911,7 @@ class _TypewriterBillScreenState extends State {
                                   ),
                                 ),
                                 subtitle: Text(
-                                  '${bill.isUdhaar ? "उधार" : "नकद"} • ${bill.items.length} सामान • ${bill.createdAtText}',
+                                  '${bill.isUdhaar ? "उधार" : "नकद"} • ${bill.items.length} आइटम • ${bill.createdAtText}',
                                   style: const TextStyle(fontSize: 13),
                                 ),
                                 trailing: Row(
@@ -835,10 +954,25 @@ class _TypewriterBillScreenState extends State {
       appBar: AppBar(
         backgroundColor: const Color(0xFF0B0F0D),
         title: const Text(
-          'बोलकर बिल बनाओ',
+          'बिल बनाओ',
           style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
         ),
         actions: [
+          IconButton(
+            tooltip: 'पेन बिल फ़ोटो OCR',
+            icon: _scanningPhoto
+                ? const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  )
+                : const Icon(
+                    Icons.camera_alt,
+                    size: 26,
+                    color: Colors.amberAccent,
+                  ),
+            onPressed: _scanningPhoto ? null : _scanHandwrittenBillFromCamera,
+          ),
           IconButton(
             tooltip: 'कट-कट आवाज़ चालू/बंद',
             icon: Icon(
@@ -867,7 +1001,6 @@ class _TypewriterBillScreenState extends State {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
         children: [
-          // बड़ा माइक कार्ड
           Container(
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
@@ -880,45 +1013,91 @@ class _TypewriterBillScreenState extends State {
             ),
             child: Column(
               children: [
-                GestureDetector(
-                  onTap: () {
-                    _playKeyCutSound();
-                    _toggleMic();
-                  },
-                  child: CircleAvatar(
-                    radius: 46,
-                    backgroundColor:
-                        _isListening ? Colors.redAccent : Colors.green,
-                    child: Icon(
-                      _isListening ? Icons.stop : Icons.mic,
-                      size: 46,
-                      color: Colors.white,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    GestureDetector(
+                      onTap: () {
+                        _playKeyCutSound();
+                        _toggleMic();
+                      },
+                      child: CircleAvatar(
+                        radius: 44,
+                        backgroundColor:
+                            _isListening ? Colors.redAccent : Colors.green,
+                        child: Icon(
+                          _isListening ? Icons.stop : Icons.mic,
+                          size: 44,
+                          color: Colors.white,
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 22),
+                    GestureDetector(
+                      onTap: _scanningPhoto ? null : _scanHandwrittenBillFromCamera,
+                      child: const CircleAvatar(
+                        radius: 40,
+                        backgroundColor: Color(0xFF28362E),
+                        child: Icon(
+                          Icons.camera_alt,
+                          size: 38,
+                          color: Colors.amberAccent,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  _isListening
-                      ? 'बोलो... मैं सुन रहा हूँ'
-                      : 'बटन दबाकर बोलो',
+                  _scanningPhoto
+                      ? 'फ़ोटो पढ़ रहा हूँ...'
+                      : _isListening
+                          ? 'बोलो... मैं सुन रहा हूँ'
+                          : 'बोलो या पेन बिल की फ़ोटो खींचो',
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 23,
+                    fontSize: 21,
                     fontWeight: FontWeight.bold,
                     color: Colors.white,
                   ),
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'जैसे: 2 किलो आम, 3 किलो सेब, नाम रमेश उधार',
+                  'जैसे: 5 किलो प्याज या 5 kg onion',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 15, color: Colors.greenAccent),
                 ),
+                if (_capturedPhotoPath != null) ...[
+                  const SizedBox(height: 12),
+                  Stack(
+                    alignment: Alignment.topRight,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: Image.file(
+                          File(_capturedPhotoPath!),
+                          height: 170,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      IconButton(
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black54,
+                        ),
+                        icon: const Icon(Icons.close, color: Colors.white),
+                        onPressed: () =>
+                            setState(() => _capturedPhotoPath = null),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TextField(
                   controller: _spokenBoxCtrl,
                   style: const TextStyle(fontSize: 18),
                   decoration: const InputDecoration(
-                    hintText: 'बोला हुआ वाक्य यहाँ दिखेगा',
+                    hintText: 'बोला या फ़ोटो से पढ़ा हुआ वाक्य',
                     border: OutlineInputBorder(),
                   ),
                   onChanged: (_) => _playKeyCutSound(),
@@ -943,10 +1122,7 @@ class _TypewriterBillScreenState extends State {
               ],
             ),
           ),
-
           const SizedBox(height: 16),
-
-          // कॉलम-बाय-कॉलम टाइपराइटर बिल शीट
           if (_visibleBillItems.isNotEmpty)
             Container(
               padding: const EdgeInsets.all(14),
@@ -992,8 +1168,6 @@ class _TypewriterBillScreenState extends State {
                     ],
                   ),
                   const SizedBox(height: 14),
-
-                  // कॉलम हेडर: आइटम नेम | मात्रा | रेट | प्राइस
                   Container(
                     padding: const EdgeInsets.symmetric(
                       vertical: 8,
@@ -1055,10 +1229,7 @@ class _TypewriterBillScreenState extends State {
                       ],
                     ),
                   ),
-
                   const SizedBox(height: 6),
-
-                  // कॉलम-बाय-कॉलम टाइप होती लाइन्स
                   ...List.generate(_visibleBillItems.length, (idx) {
                     final it = _visibleBillItems[idx] as BillLineItem;
                     return Container(
@@ -1121,7 +1292,6 @@ class _TypewriterBillScreenState extends State {
                       ),
                     );
                   }),
-
                   if (_isTypingBill)
                     const Padding(
                       padding: EdgeInsets.only(top: 8),
@@ -1133,10 +1303,7 @@ class _TypewriterBillScreenState extends State {
                         ),
                       ),
                     ),
-
                   const SizedBox(height: 14),
-
-                  // सबसे नीचे कुल योग (टोटल)
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -1147,7 +1314,7 @@ class _TypewriterBillScreenState extends State {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'टोटल (कुल योग)',
+                          'टोटल',
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
@@ -1164,9 +1331,7 @@ class _TypewriterBillScreenState extends State {
                       ],
                     ),
                   ),
-
                   const SizedBox(height: 12),
-
                   SizedBox(
                     width: double.infinity,
                     height: 54,
