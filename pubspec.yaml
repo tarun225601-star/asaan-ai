@@ -1,5 +1,5 @@
 name: aasan_ai
-description: Voice and Vision AI Bill app supporting Gemini 3.1 Flash-Lite and Groq Vision.
+description: Trap-breaker short trick study app independent of Gemini.
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -9,7 +9,6 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  speech_to_text: ^7.0.0
   shared_preferences: ^2.3.2
   share_plus: ^10.0.2
   image_picker: ^1.1.2
